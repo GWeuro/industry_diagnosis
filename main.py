@@ -6,12 +6,24 @@ from config.database import *
 from src.db_manager import DatabaseManager
 from src.data_exporter import DataExporter
 from src.tianyancha_processor import TianyanchaProcessor
+from src.api_client import TianyanchaAPIClient
 from utils.logger import setup_logger
+
 
 def print_separator(title):
     print("\n" + "=" * 60)
-    print(f"  {title}")
+    print(f" {title}")
     print("=" * 60)
+
+
+def ask_yes_no(prompt):
+    """强制要求输入 y 或 n，空回车不被接受"""
+    while True:
+        choice = input(prompt).strip().lower()
+        if choice in ['y', 'n']:
+            return choice
+        print("   ⚠️  请输入 y 或 n，不支持直接回车跳过！")
+
 
 def main():
     db = DatabaseManager(DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME)
@@ -23,11 +35,17 @@ def main():
 
         print("\n企业数据处理流水线启动")
         print("请选择运行模式:")
-        print("  1. 完整流程 (第一、二、三部分连续执行)")
-        print("  2. 仅第一部分 (导入数据 -> 提取名称 -> 生成上传批次)")
-        print("  3. 仅第二部分 (提示天眼查手动操作流程)")
-        print("  4. 仅第三部分 (解析下载报告 -> 自动去重入库)")
-        mode = input("\n输入选项(1/2/3/4): ").strip()
+        print(" 1. 完整流程 (导入去重 -> 提取导出 -> API自动解析入库)")
+        print(" 2. 仅第一部分 (导入数据 -> 提取名称 -> 生成上传批次)")
+        print(" 3. 仅第二部分 (提示天眼查手动操作流程)")
+        print(" 4. 仅第二部分 (调用 API 自动处理并入库)")
+        print(" 5. 仅第三部分 (解析手工下载报告 -> 自动去重入库)")
+        mode = input("\n输入选项(1/2/3/4/5): ").strip()
+
+        run_api = False      # 是否进入 API 处理环节
+        api_use_list = False # True=直接用内存列表调API；False=读取 export 文件调API
+        enterprises = []
+        num_extracted = 0
 
         # ---------------------------------------------------------
         # 第一部分：导入 -> 去重 -> 提取 -> 拆分打包
@@ -45,74 +63,166 @@ def main():
                 print(f"提示: 未找到默认文件 {default_path}")
                 excel_file = input("请输入源数据 Excel 的完整路径 (直接回车跳过导入步骤): ").strip()
 
-            if excel_file: 
+            if excel_file:
                 print("\n[1/3] 正在导入源数据到 PostgreSQL (自动去重)...")
                 stats = db.import_excel_to_db(excel_file, TABLE_COMMERCIAL_USERS)
-
                 if isinstance(stats, dict):
                     print("\n📊 入库统计报告:")
-                    print(f"  - 读取总行数: {stats.get('total', 0)}")
-                    print(f"  - 去重后行数: {stats.get('unique', 0)}")
-                    print(f"  - 实际新插入: {stats.get('inserted', 0)}")
-                    print(f"  - 覆盖旧数据: {stats.get('updated', 0)}")
+                    print(f"   - 读取总行数: {stats.get('total', 0)}")
+                    print(f"   - 去重后行数: {stats.get('unique', 0)}")
+                    print(f"   - 实际新插入: {stats.get('inserted', 0)}")
+                    print(f"   - 覆盖旧数据: {stats.get('updated', 0)}")
                     if stats.get('error', 0) > 0:
-                        print(f"  - ❌ 错误跳过: {stats.get('error', 0)} (详情请查看 logs/)")
+                        print(f"   - ❌ 错误跳过: {stats.get('error', 0)} (详情请查看 logs/)")
 
             print("\n[2/3] 从数据库中提取纯企业名称...")
-            enterprises = db.extract_enterprise_names(TABLE_COMMERCIAL_USERS)
-            print(f"✓ 成功识别并提取企业名称: {len(enterprises)} 家")
+            enterprises = db.extract_enterprise_names(TABLE_COMMERCIAL_USERS, auto_mark=False)
+            num_extracted = len(enterprises)
+            print(f"✓ 成功识别并提取待查企业名称: {num_extracted} 家")
+            print(f"   (当前阈值: {API_AUTO_THRESHOLD} 家)")
 
-            print("\n[3/3] 正在按每批 5000 条打包成上传专用 Excel...")
-            file_paths = DataExporter().export_to_excel_batches(enterprises)
-            print(f"✓ 第一部分完成！共生成 {len(file_paths)} 个文件，已保存在 'data/export' 目录。")
+            if num_extracted == 0:
+                print("\n✓ 第一部分完成！没有新的待查企业。")
+
+            # =========================================================
+            # 低于阈值
+            # =========================================================
+            elif num_extracted < API_AUTO_THRESHOLD:
+                if mode == '1':
+                    # 模式1 + 低于阈值：静默直接调 API，不询问
+                    print(f"\n[3/3] 企业数量 ({num_extracted}) 低于阈值 ({API_AUTO_THRESHOLD})，自动调用 API 处理...")
+                    run_api = True
+                    api_use_list = True
+
+                elif mode == '2':
+                    # 模式2 + 低于阈值：询问用户
+                    ans = ask_yes_no(
+                        f"\n提示: 待查企业较少 ({num_extracted} 家，低于阈值 {API_AUTO_THRESHOLD})，"
+                        f"是否转为直接调用 API 自动处理？(y/n): "
+                    )
+                    if ans == 'y':
+                        print("✓ 将直接调用 API 处理，跳过文件生成步骤。")
+                        run_api = True
+                        api_use_list = True
+                    else:
+                        print("\n[3/3] 正在打包成上传专用 Excel...")
+                        file_paths = DataExporter().export_to_excel_batches(enterprises)
+                        if file_paths:
+                            db.mark_enterprises_as_exported(TABLE_COMMERCIAL_USERS, enterprises)
+                            print(f"✓ 第一部分完成！共生成 {len(file_paths)} 个文件，保存在 'data/export' 目录。")
+                        else:
+                            enterprises = []
+                            print("⚠️  文件生成失败，企业未标记为已导出，下次可重试。")
+
+            # =========================================================
+            # 高于或等于阈值
+            # =========================================================
+            else:
+                if mode == '1':
+                    # 模式1 + 高于阈值：先生成文件，再询问是否调用 API
+                    print("\n[3/3] 正在打包成上传专用 Excel...")
+                    file_paths = DataExporter().export_to_excel_batches(enterprises)
+                    if file_paths:
+                        print(f"✓ 共生成 {len(file_paths)} 个文件，保存在 'data/export' 目录。")
+                        ans = ask_yes_no(
+                            f"\n⚠️ 提示: 共 {num_extracted} 家企业（高于阈值 {API_AUTO_THRESHOLD}）。\n"
+                            f"预计将消耗天眼查 API 余额 {num_extracted} 次。\n"
+                            f"是否继续调用 API 自动入库？(y/n): "
+                        )
+                        if ans == 'y':
+                            run_api = True
+                            # 走文件路径，api_use_list 保持 False
+                        else:
+                            # 用户选手动，文件已生成，打标
+                            db.mark_enterprises_as_exported(TABLE_COMMERCIAL_USERS, enterprises)
+                            print("已取消 API 调用，文件已打标。请后续选择选项 3 进行手工跑批。")
+                    else:
+                        enterprises = []
+                        print("⚠️  文件生成失败，企业未标记为已导出，下次可重试。")
+
+                elif mode == '2':
+                    # 模式2 + 高于阈值：静默直接生成文件，不询问
+                    print(f"\n[3/3] 企业数量 ({num_extracted}) 高于阈值 ({API_AUTO_THRESHOLD})，直接打包导出...")
+                    file_paths = DataExporter().export_to_excel_batches(enterprises)
+                    if file_paths:
+                        db.mark_enterprises_as_exported(TABLE_COMMERCIAL_USERS, enterprises)
+                        print(f"✓ 第一部分完成！共生成 {len(file_paths)} 个文件，保存在 'data/export' 目录。")
+                    else:
+                        enterprises = []
+                        print("⚠️  文件生成失败，企业未标记为已导出，下次可重试。")
 
         # ---------------------------------------------------------
-        # 第二部分：人工干预提示 (天眼查操作)
+        # 第二部分：天眼查 API 自动处理
         # ---------------------------------------------------------
-        if mode in ['1', '3']:
+        if mode == '4' or run_api:
+            print_separator("第二部分: 调用 API 自动处理")
+            api_client = TianyanchaAPIClient()
+
+            if api_use_list and enterprises:
+                # 低于阈值路径：直接用内存列表，不依赖文件
+                df_api = api_client.process_enterprise_list(enterprises)
+            else:
+                # 高于阈值路径或模式4：读取 data/export 批次文件
+                df_api = api_client.process_export_files("data/export", "data/backup/exported")
+
+            if not df_api.empty:
+                print(f"\n共通过 API 解析出 {len(df_api)} 条企业信息，准备进行入库...")
+                stats = db.upsert_company_info(df_api, TABLE_COMPANY_INFO)
+                print("\n📊 天眼查 API 数据入库统计:")
+                print(f"   - 全新插入记录: {stats.get('inserted', 0)}")
+                print(f"   - 匹配更新记录: {stats.get('updated', 0)}")
+                print(f"   - 缺失关键字段跳过: {stats.get('skipped', 0)}")
+                if stats.get('errors', 0) > 0:
+                    print(f"   - ❌ 执行异常错误: {stats.get('errors', 0)} (请查看 logs/)")
+
+                # API 入库完成后才打标
+                if '原文件导入名称' in df_api.columns:
+                    processed_names = df_api['原文件导入名称'].dropna().tolist()
+                    if processed_names:
+                        db.mark_enterprises_as_exported(TABLE_COMMERCIAL_USERS, processed_names)
+            else:
+                print("提示: 在 data/export/ 目录中未找到数据，或 API 被中止。")
+
+        # ---------------------------------------------------------
+        # 第二部分(备用)：人工干预提示 (网页操作)
+        # ---------------------------------------------------------
+        if mode == '3':
             print_separator("第二部分: 天眼查手动操作指引")
             print("本环节需要您手动操作浏览器完成数据获取：\n")
-            print("  步骤 1: 打开浏览器并登录天眼查")
-            print("  步骤 2: 访问批量查询页面 -> https://www.tianyancha.com/usercenter/report")
-            print("  步骤 3: 点击上传，选择本项目 '企业数据/' 目录下的刚刚生成的批次 Excel 文件")
-            print("  步骤 4: 等待天眼查生成报告")
-            print("  步骤 5: 将生成的报告(ZIP或Excel格式)下载并放入本项目的 'data/data/downloads/' 目录中\n")
-
-            if mode == '1':
-                input(">>> 请按照上述步骤完成操作，把文件放进 data/downloads/ 后，按回车键继续第三部分...")
-            else:
-                print("✓ 指引结束。完成下载后，请重新运行程序并选择模式 4 执行最后一步。")
+            print("  步骤 1: 访问批量查询页面 -> https://www.tianyancha.com/usercenter/report")
+            print("  步骤 2: 点击上传，选择本项目 'data/export/' 目录下的文件")
+            print("  步骤 3: 将生成的报告(ZIP或Excel格式)下载放入本项目的 'data/downloads/' 目录中\n")
+            print("✓ 完成下载后，请重新运行程序并选择模式 5 执行最后一步。")
 
         # ---------------------------------------------------------
-        # 第三部分：下载报告解析与入库
+        # 第三部分：下载报告解析与入库 (手动兜底模式下)
         # ---------------------------------------------------------
-        if mode in ['1', '4']:
+        if mode == '5':
             print_separator("第三部分: 报告解析与数据入库")
             print("正在扫描 data/downloads/ 目录下的文件...")
 
             processor = TianyanchaProcessor(retention_days=BACKUP_RETENTION_DAYS)
             df = processor.process_all_files()
 
-            if not df.empty: 
+            if not df.empty:
                 print(f"\n共解析出 {len(df)} 条企业信息，准备进行智能双主键 Upsert 入库...")
                 stats = db.upsert_company_info(df, TABLE_COMPANY_INFO)
-                print("\n📊 天眼查数据入库统计:")
-                print(f"  - 全新插入记录: {stats.get('inserted', 0)}")
-                print(f"  - 匹配更新记录: {stats.get('updated', 0)}")
-                print(f"  - 缺失关键字段跳过: {stats.get('skipped', 0)}")
-                if stats.get('errors', 0) > 0:
-                    print(f"  - ❌ 执行异常错误: {stats.get('errors', 0)} (详情请查看 logs/)")
+                print("\n📊 天眼查手工数据入库统计:")
+                print(f"   - 全新插入记录: {stats.get('inserted', 0)}")
+                print(f"   - 匹配更新记录: {stats.get('updated', 0)}")
+                print(f"   - 缺失关键字段跳过: {stats.get('skipped', 0)}")
             else:
-                print("提示: 在 data/downloads/ 目录中未找到任何有效的数据，已跳过入库环节。")
+                print("提示: 在 data/downloads/ 目录中未找到任何有效的数据。")
 
             processor.cleanup_old_backups()
-            print("✓ 第三部分完成！处理过的报告已移动至 data/backup/processed/ 备份目录。")
+            print("✓ 第三部分完成！处理过的报告已移动至备份目录。")
 
-        if mode == '1':
+        if mode == '1' and run_api:
             print_separator("🎉 完整流水线执行完毕！")
 
     finally:
         db.disconnect()
 
-if __name__ == "__main__": 
+
+if __name__ == "__main__":
     main()
