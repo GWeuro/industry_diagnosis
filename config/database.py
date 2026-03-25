@@ -33,3 +33,14 @@ BACKUP_RETENTION_DAYS = 90  # 备份文件保留天数 (默认3个月，可自�
 # 低于此数量：模式1自动调API（不询问）；模式2询问是否用API
 # 高于此数量：模式1询问是否调API；模式2直接导出文件（不询问）
 API_AUTO_THRESHOLD = 100
+
+# 行业诊断配置
+FUZZY_THRESHOLD = 85        # 字符串相似度阈值：>=此值直接判定为"正确"
+LLM_TIMEOUT     = 30        # LLM 单次调用超时（秒）
+OLLAMA_URL      = "http://localhost:11434"
+OLLAMA_MODEL    = "qwen3.5:9b"
+
+# Excel 文件路径（相对于项目根目录）
+GB_EXCEL_PATH   = "data/国民经济行业分类表.xlsx"
+SG_EXCEL_PATH   = "data/行业分类及行业代码.xlsx"
+REPORT_DIR      = "reports"
