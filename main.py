@@ -1,7 +1,17 @@
 #!/usr/bin/env python3
+#!/usr/bin/env python3
 import sys
 import time
+import os  # <-- 确保导入了 os
 from pathlib import Path
+
+# ==========================================================
+# 【终极路径修复】强制将当前工作目录切换到 main.py 所在的 app 目录
+# 这样项目中所有的 "data/export", "data/downloads" 等相对路径就绝对不会跑偏了
+BASE_DIR = Path(__file__).resolve().parent
+os.chdir(BASE_DIR)
+# ==========================================================
+
 from config.database import *
 from src.db_manager import DatabaseManager
 from src.data_exporter import DataExporter
@@ -53,7 +63,10 @@ def main():
         if mode in ['1', '2']:
             print_separator("第一部分: 数据入库与拆分打包")
 
-            default_path = Path("data/import_data.xlsx")
+            # 获取当前 main.py 所在的绝对路径的父目录
+            BASE_DIR = Path(__file__).resolve().parent
+            # 拼接出绝对可靠的默认文件路径
+            default_path = BASE_DIR / "data" / "import_data.xlsx"
             default_path.parent.mkdir(parents=True, exist_ok=True)
 
             if default_path.exists():
@@ -199,23 +212,38 @@ def main():
         # ---------------------------------------------------------
         if mode == '5':
             print_separator("第三部分: 报告解析与数据入库")
-            print("正在扫描 data/downloads/ 目录下的文件...")
-
             processor = TianyanchaProcessor(retention_days=BACKUP_RETENTION_DAYS)
+
+            print("1. 正在扫描 data/downloads/ 目录下的文件进行基础解析...")
             df = processor.process_all_files()
 
             if not df.empty:
-                print(f"\n共解析出 {len(df)} 条企业信息，准备进行智能双主键 Upsert 入库...")
+                print(f"\n2. 共解析出 {len(df)} 条原始企业信息，准备进行极速 Upsert 入库...")
                 stats = db.upsert_company_info(df, TABLE_COMPANY_INFO)
                 print("\n📊 天眼查手工数据入库统计:")
                 print(f"   - 全新插入记录: {stats.get('inserted', 0)}")
                 print(f"   - 匹配更新记录: {stats.get('updated', 0)}")
                 print(f"   - 缺失关键字段跳过: {stats.get('skipped', 0)}")
             else:
-                print("提示: 在 data/downloads/ 目录中未找到任何有效的数据。")
+                print("提示: data/downloads/ 目录无新数据，直接跳过解析步骤。")
+
+            # 【新增】：让用户选择增量还是全量
+            print("\n请选择智能体大模型解析模式:")
+            print("  a. 增量解析 (推荐：仅处理新导入的企业，以及上次大模型超时/报错的企业)")
+            print("  b. 全量解析 (警告：清空之前所有的诊断结果，从头开始全部重跑)")
+            while True:
+                sub_mode = input("输入选项(a/b): ").strip().lower()
+                if sub_mode in ['a', 'b']:
+                    break
+                print("   ⚠️  请输入 a 或 b")
+
+            run_mode = "incremental" if sub_mode == 'a' else "full"
+
+            print(f"\n3. 启动智能体诊断流水线 ({'增量' if run_mode == 'incremental' else '全量'}模式，断点续传)...")
+            processor.run_diagnosis_pipeline(db, TABLE_COMPANY_INFO, mode=run_mode)
 
             processor.cleanup_old_backups()
-            print("✓ 第三部分完成！处理过的报告已移动至备份目录。")
+            print("✓ 第三部分全部完成！")
 
         if mode == '1' and run_api:
             print_separator("🎉 完整流水线执行完毕！")

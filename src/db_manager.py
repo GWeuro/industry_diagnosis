@@ -126,6 +126,13 @@ class DatabaseManager:
                     "最新年报年份" TEXT,
                     "参保人数" TEXT,
                     "参保人数所属年报" TEXT,
+                    
+                    -- 【新增】行业标签诊断三层匹配落地字段
+                    "suggested_industry_name" TEXT,
+                    "suggested_industry_code" TEXT,
+                    "match_confidence" REAL,
+                    "diagnosis_explanation" TEXT,
+                    
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
@@ -136,6 +143,20 @@ class DatabaseManager:
             self.conn.rollback()
             logger.error(f"✗ 创建 {table_name} 失败: {e}")
             raise
+
+        # 【向下兼容】如果是旧表，动态把这4个新列加上，不破坏旧数据
+        new_columns = {
+            "suggested_industry_name": "TEXT",
+            "suggested_industry_code": "TEXT",
+            "match_confidence": "REAL",
+            "diagnosis_explanation": "TEXT"
+        }
+        for col_name, col_type in new_columns.items():
+            try:
+                self.cursor.execute(f'ALTER TABLE {table_name} ADD COLUMN "{col_name}" {col_type}')
+                self.conn.commit()
+            except Exception:
+                self.conn.rollback()  # 列已存在会报错回滚，属正常现象，忽略即可
 
         try:
             self.cursor.execute(f"""
@@ -180,7 +201,6 @@ class DatabaseManager:
         unique_rows = len(df_unique)
         logger.info(f"读取到 {total_rows} 行，去重后 {unique_rows} 行")
 
-        # target_columns 不含 已导出，重新导入不会重置打标记录
         target_columns = ['地市', '区县', '供电所', '用户名', '客户名', '行业代码', '行业名称', '统一社会信用代码_营业执照编码']
         for col in list(df_unique.columns):
             if '信用代码' in col or '执照' in col:
@@ -237,12 +257,6 @@ class DatabaseManager:
 
     def extract_enterprise_names(self, table_commercial, table_company="company_info",
                                   incremental=True, auto_mark=False):
-        """
-        提取纯企业名称。
-        incremental=True：只提取 已导出=FALSE 的记录。
-        auto_mark=False（默认）：不自动打标，由调用方在确认处理完成后手动调用
-                                 mark_enterprises_as_exported()，避免误打标。
-        """
         if incremental:
             query = f"""
                 SELECT DISTINCT "用户名" FROM {table_commercial}
@@ -263,15 +277,12 @@ class DatabaseManager:
         enterprise_keywords = ['公司', '企业', '集团', '厂', '店', '中心', '工作室', '有限', '股份', '合伙', '个体']
         result = [name for name in user_names if any(k in name for k in enterprise_keywords)]
 
-        # ✅ 只有显式传入 auto_mark=True 时才自动打标（向后兼容旧调用方）
         if result and auto_mark:
             self.mark_enterprises_as_exported(table_commercial, result)
 
         return result
 
-    # ✅ 新增：独立打标方法，由 main.py 在确认处理完成后调用
     def mark_enterprises_as_exported(self, table_commercial, names):
-        """将指定企业名称列表标记为已导出，调用时机由外部控制"""
         if not names:
             return
         try:
@@ -288,14 +299,11 @@ class DatabaseManager:
 
     def upsert_company_info(self, df, table_name):
         self.create_company_info_table(table_name)
-
         df.columns = [str(col).strip().replace('\n', '').replace('\r', '') for col in df.columns]
-
         self.cursor.execute(
             f"SELECT column_name FROM information_schema.columns WHERE table_name = '{table_name}'"
         )
         db_columns = [row[0] for row in self.cursor.fetchall()]
-
         stats = {'inserted': 0, 'updated': 0, 'skipped': 0, 'errors': 0}
 
         for idx, row in df.iterrows():
@@ -304,20 +312,14 @@ class DatabaseManager:
                 company_name = row.get('系统匹配企业名称', '')
                 original_name = row.get('原文件导入名称', '')
 
-                if pd.isna(credit_code) or str(credit_code).strip() in ['', '-']:
-                    credit_code = None
-                else:
-                    credit_code = str(credit_code).strip()
+                if pd.isna(credit_code) or str(credit_code).strip() in ['', '-']: credit_code = None
+                else: credit_code = str(credit_code).strip()
 
-                if pd.isna(company_name) or str(company_name).strip() in ['', '-']:
-                    company_name = None
-                else:
-                    company_name = str(company_name).strip()
+                if pd.isna(company_name) or str(company_name).strip() in ['', '-']: company_name = None
+                else: company_name = str(company_name).strip()
 
-                if pd.isna(original_name) or str(original_name).strip() in ['', '-']:
-                    original_name = None
-                else:
-                    original_name = str(original_name).strip()
+                if pd.isna(original_name) or str(original_name).strip() in ['', '-']: original_name = None
+                else: original_name = str(original_name).strip()
 
                 if not original_name and not company_name:
                     stats['skipped'] += 1
@@ -337,30 +339,20 @@ class DatabaseManager:
                     continue
 
                 existing_id = None
-
                 if original_name:
-                    self.cursor.execute(
-                        f'SELECT id FROM {table_name} WHERE "原文件导入名称" = %s', (original_name,)
-                    )
+                    self.cursor.execute(f'SELECT id FROM {table_name} WHERE "原文件导入名称" = %s', (original_name,))
                     res = self.cursor.fetchone()
-                    if res:
-                        existing_id = res[0]
+                    if res: existing_id = res[0]
 
                 if not existing_id and credit_code:
-                    self.cursor.execute(
-                        f'SELECT id FROM {table_name} WHERE "统一社会信用代码" = %s', (credit_code,)
-                    )
+                    self.cursor.execute(f'SELECT id FROM {table_name} WHERE "统一社会信用代码" = %s', (credit_code,))
                     res = self.cursor.fetchone()
-                    if res:
-                        existing_id = res[0]
+                    if res: existing_id = res[0]
 
                 if not existing_id and company_name and company_name != '未匹配到相关企业':
-                    self.cursor.execute(
-                        f'SELECT id FROM {table_name} WHERE "系统匹配企业名称" = %s', (company_name,)
-                    )
+                    self.cursor.execute(f'SELECT id FROM {table_name} WHERE "系统匹配企业名称" = %s', (company_name,))
                     res = self.cursor.fetchone()
-                    if res:
-                        existing_id = res[0]
+                    if res: existing_id = res[0]
 
                 if existing_id:
                     update_fields, update_values = [], []
@@ -400,3 +392,108 @@ class DatabaseManager:
                 continue
 
         return stats
+
+    # =========================================================================
+    # 以下为智能体 Agent 断点续传、落库、重试核心管理机制
+    # =========================================================================
+
+    def reset_all_diagnosis(self, table_name):
+        """全量解析前：清空所有企业的诊断记录"""
+        try:
+            self.cursor.execute(f'''
+                UPDATE {table_name}
+                SET "suggested_industry_name" = NULL,
+                    "suggested_industry_code" = NULL,
+                    "match_confidence" = NULL,
+                    "diagnosis_explanation" = NULL
+            ''')
+            self.conn.commit()
+            logger.info("♻️ 历史诊断记录已全部清空，准备全量重跑。")
+        except Exception as e:
+            logger.error(f"清空历史诊断记录失败: {e}")
+            self.conn.rollback()
+
+    def get_pending_diagnosis_ids(self, table_name):
+        """获取所有待处理企业的 ID 列表（提取到内存，防止死循环重试）"""
+        try:
+            sql = f"""
+                SELECT id FROM {table_name}
+                WHERE "suggested_industry_name" IS NULL 
+                   OR TRIM("suggested_industry_name") = ''
+                   OR "suggested_industry_name" IN ('nan', 'None', 'NaN', 'null', 'NULL', '需人工复核', '解析失败')
+                   OR "match_confidence" IS NULL
+                   OR "match_confidence" = 0.0
+                   OR "match_confidence" = -1.0  -- 抓取上次 API 超时报错的企业以便重试
+                ORDER BY id ASC
+            """
+            self.cursor.execute(sql)
+            return [row[0] for row in self.cursor.fetchall()]
+        except Exception as e:
+            logger.error(f"获取待诊断企业 ID 失败: {e}")
+            self.conn.rollback()
+            return []
+
+    def get_companies_by_ids(self, table_name, id_list):
+        """根据 ID 列表批量获取企业详情（结合 LEFT JOIN 获取原国网行业名称和代码）"""
+        if not id_list:
+            return []
+        try:
+            placeholders = ','.join(['%s'] * len(id_list))
+            # 【修改】：增加提取 u."行业代码"
+            sql = f"""
+                SELECT 
+                    c.id, 
+                    c."系统匹配企业名称", 
+                    c."原文件导入名称", 
+                    c."国标行业门类", 
+                    c."国标行业大类", 
+                    c."国标行业中类", 
+                    c."国标行业小类", 
+                    c."经营范围",
+                    u."行业名称" AS "原国网行业名称",
+                    u."行业代码" AS "原国网行业代码"
+                FROM {table_name} c
+                LEFT JOIN commercial_users u 
+                    ON c."原文件导入名称" = u."用户名"
+                WHERE c.id IN ({placeholders})
+            """
+            self.cursor.execute(sql, tuple(id_list))
+            columns = [desc[0] for desc in self.cursor.description]
+            return [dict(zip(columns, row)) for row in self.cursor.fetchall()]
+        except Exception as e:
+            logger.error(f"按 ID 获取企业数据失败: {e}")
+            self.conn.rollback()
+            return []
+
+    def update_single_diagnosis(self, table_name, record_id, result_obj=None, is_empty=False):
+        """单条诊断结果实时落库"""
+        try:
+            if is_empty:
+                # -2.0 标识：原始数据为空，神仙也算不出来，彻底废弃，后续不再重试
+                sql = f'UPDATE {table_name} SET "diagnosis_explanation"=%s, "match_confidence"=-2.0, "suggested_industry_name"=%s WHERE id=%s'
+                self.cursor.execute(sql, ("数据彻底缺失，无法诊断", "无法诊断", record_id))
+            elif not result_obj or result_obj.match_confidence == -1.0:
+                # -1.0 标识：大模型报错或超时，打上标记，下次选“增量”时会被再次捞起来重试
+                explanation = result_obj.diagnosis_explanation if result_obj else "大模型调用超时或报错"
+                sql = f'UPDATE {table_name} SET "diagnosis_explanation"=%s, "match_confidence"=-1.0, "suggested_industry_name"=%s WHERE id=%s'
+                self.cursor.execute(sql, (explanation, "解析失败", record_id))
+            else:
+                s_name = result_obj.suggested_industry_name if result_obj.suggested_industry_name else "需人工复核"
+                conf = result_obj.match_confidence
+                # 避开判定为脏数据的 0.0
+                if conf == 0.0: conf = 0.01
+
+                sql = f'''
+                    UPDATE {table_name}
+                    SET "suggested_industry_name" = %s,
+                        "suggested_industry_code" = %s,
+                        "match_confidence" = %s,
+                        "diagnosis_explanation" = %s,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = %s
+                '''
+                self.cursor.execute(sql, (s_name, result_obj.suggested_industry_code, conf, result_obj.diagnosis_explanation, record_id))
+            self.conn.commit()
+        except Exception as e:
+            logger.error(f"单条诊断结果落库失败 (ID: {record_id}): {e}")
+            self.conn.rollback()
