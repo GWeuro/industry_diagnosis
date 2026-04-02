@@ -227,20 +227,8 @@ def main():
             else:
                 print("提示: data/downloads/ 目录无新数据，直接跳过解析步骤。")
 
-            # 【新增】：让用户选择增量还是全量
-            print("\n请选择智能体大模型解析模式:")
-            print("  a. 增量解析 (推荐：仅处理新导入的企业，以及上次大模型超时/报错的企业)")
-            print("  b. 全量解析 (警告：清空之前所有的诊断结果，从头开始全部重跑)")
-            while True:
-                sub_mode = input("输入选项(a/b): ").strip().lower()
-                if sub_mode in ['a', 'b']:
-                    break
-                print("   ⚠️  请输入 a 或 b")
-
-            run_mode = "incremental" if sub_mode == 'a' else "full"
-
-            print(f"\n3. 启动智能体诊断流水线 ({'增量' if run_mode == 'incremental' else '全量'}模式，断点续传)...")
-            processor.run_diagnosis_pipeline(db, TABLE_COMPANY_INFO, mode=run_mode)
+            print("\n3. 启动智能体诊断流水线 (断点续传，一条一存)...")
+            processor.run_diagnosis_pipeline(db, TABLE_COMPANY_INFO)
 
             processor.cleanup_old_backups()
             print("✓ 第三部分全部完成！")
