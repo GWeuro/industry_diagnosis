@@ -126,6 +126,13 @@ class DatabaseManager:
                     "最新年报年份" TEXT,
                     "参保人数" TEXT,
                     "参保人数所属年报" TEXT,
+                    
+                    -- 【新增】行业标签诊断三层匹配落地字段
+                    "suggested_industry_name" TEXT,
+                    "suggested_industry_code" TEXT,
+                    "match_confidence" REAL,
+                    "diagnosis_explanation" TEXT,
+                    
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
                 )
@@ -136,6 +143,20 @@ class DatabaseManager:
             self.conn.rollback()
             logger.error(f"✗ 创建 {table_name} 失败: {e}")
             raise
+
+        # 【新增】向下兼容逻辑：如果是旧表，动态把这4个新列加上，不破坏旧数据
+        new_columns = {
+            "suggested_industry_name": "TEXT",
+            "suggested_industry_code": "TEXT",
+            "match_confidence": "REAL",
+            "diagnosis_explanation": "TEXT"
+        }
+        for col_name, col_type in new_columns.items():
+            try:
+                self.cursor.execute(f'ALTER TABLE {table_name} ADD COLUMN "{col_name}" {col_type}')
+                self.conn.commit()
+            except Exception as e:
+                self.conn.rollback()  # 如果列已存在会报错回滚，属正常现象，忽略即可
 
         try:
             self.cursor.execute(f"""
@@ -400,3 +421,60 @@ class DatabaseManager:
                 continue
 
         return stats
+
+    def get_pending_diagnosis_companies(self, table_name, limit=500):
+        """获取尚未进行智能诊断的企业（已增强抗脏数据干扰能力）"""
+        try:
+            # 增强型 WHERE 过滤：清理早期测试留下的 'nan', 'None', 或 0.0 置信度的脏数据
+            sql = f"""
+                SELECT id, "系统匹配企业名称", "原文件导入名称", "国标行业门类", "国标行业大类", "国标行业中类", "国标行业小类", "经营范围"
+                FROM {table_name}
+                WHERE "suggested_industry_name" IS NULL 
+                   OR TRIM("suggested_industry_name") = ''
+                   OR "suggested_industry_name" IN ('nan', 'None', 'NaN', 'null', 'NULL')
+                   OR "match_confidence" IS NULL
+                   OR "match_confidence" = 0.0
+                ORDER BY id ASC
+                LIMIT %s
+            """
+            self.cursor.execute(sql, (limit,))
+            columns = [desc[0] for desc in self.cursor.description]
+            return [dict(zip(columns, row)) for row in self.cursor.fetchall()]
+        except Exception as e:
+            logger.error(f"获取待诊断企业失败: {e}")
+            self.conn.rollback()
+            return []
+
+    def update_single_diagnosis(self, table_name, record_id, result_obj=None, is_empty=False):
+        """单条诊断结果实时落库"""
+        try:
+            if is_empty or not result_obj:
+                # 【防死循环机制】：彻底无法诊断的数据，置信度设为 -1.0 标记为废弃，避免下次再被抓取
+                sql = f'UPDATE {table_name} SET "diagnosis_explanation"=%s, "match_confidence"=-1.0, "suggested_industry_name"=%s WHERE id=%s'
+                self.cursor.execute(sql, ("数据缺失或大模型宕机，无法诊断", "需人工复核", record_id))
+            else:
+                s_name = result_obj.suggested_industry_name if result_obj.suggested_industry_name else "需人工复核"
+                conf = result_obj.match_confidence
+                # 如果LLM碰巧返回0.0，微调为0.01，避开待处理数据的 0.0 阈值
+                if conf == 0.0: conf = 0.01
+
+                sql = f'''
+                    UPDATE {table_name}
+                    SET "suggested_industry_name" = %s,
+                        "suggested_industry_code" = %s,
+                        "match_confidence" = %s,
+                        "diagnosis_explanation" = %s,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = %s
+                '''
+                self.cursor.execute(sql, (
+                    s_name,
+                    result_obj.suggested_industry_code,
+                    conf,
+                    result_obj.diagnosis_explanation,
+                    record_id
+                ))
+            self.conn.commit()
+        except Exception as e:
+            logger.error(f"单条诊断结果落库失败 (ID: {record_id}): {e}")
+            self.conn.rollback()

@@ -5,6 +5,9 @@ from pathlib import Path
 from datetime import datetime, timedelta
 from utils.logger import setup_logger
 
+# 【新增】引入行业匹配器
+from src.industry_matcher import IndustryMatcher
+
 logger = setup_logger("tianyancha_processor")
 
 class TianyanchaProcessor:
@@ -14,6 +17,9 @@ class TianyanchaProcessor:
         self.retention_days = retention_days
         self.download_dir.mkdir(parents=True, exist_ok=True)
         self.backup_dir.mkdir(parents=True, exist_ok=True)
+
+        # 【新增】初始化匹配器引擎 (按您的设计放置于根目录下或data目录下均可，这里使用我们之前设定的data目录)
+        self.matcher = IndustryMatcher(data_dir="data")
 
     def process_all_files(self):
         all_data = []
@@ -86,3 +92,56 @@ class TianyanchaProcessor:
             if f.is_file() and datetime.fromtimestamp(f.stat().st_mtime) < cutoff:
                 f.unlink()
                 logger.info(f"已清理过期备份: {f.name}")
+
+    def run_diagnosis_pipeline(self, db, table_name="company_info"):
+        """全新设计的断点续传/实时落库诊断流水线"""
+        logger.info("🚀 启动行业标签三层智能诊断引擎 (断点续传/实时落库模式)...")
+
+        # 【新增】：打印大盘透明度面板，揪出潜伏的脏数据
+        try:
+            db.cursor.execute(f"SELECT COUNT(*) FROM {table_name}")
+            total_count = db.cursor.fetchone()[0]
+            db.cursor.execute(f"""
+                SELECT COUNT(*) FROM {table_name}
+                WHERE "suggested_industry_name" IS NULL 
+                   OR TRIM("suggested_industry_name") = ''
+                   OR "suggested_industry_name" IN ('nan', 'None', 'NaN', 'null', 'NULL')
+                   OR "match_confidence" IS NULL
+                   OR "match_confidence" = 0.0
+            """)
+            pending_count = db.cursor.fetchone()[0]
+            logger.info(
+                f"📊 数据库当前总企业数: {total_count} 家 | 待诊断(含历史脏数据重刷): {pending_count} 家 | 已有效完成: {total_count - pending_count} 家")
+        except Exception:
+            pass
+
+        while True:
+            # 每次捞 500 条
+            pending_records = db.get_pending_diagnosis_companies(table_name, limit=500)
+            if not pending_records:
+                logger.info("🎉 恭喜！数据库中所有企业的诊断已全部完成！")
+                break
+
+            logger.info(f"⏳ 扫描到库中有待诊断企业，开始本批次 {len(pending_records)} 家的逐一处理...")
+            for idx, row in enumerate(pending_records):
+                record_id = row['id']
+                company_name = str(row.get('系统匹配企业名称') or row.get('原文件导入名称') or '')
+
+                t_industry = str(
+                    row.get('国标行业小类') or row.get('国标行业中类') or row.get('国标行业大类') or row.get(
+                        '国标行业门类') or '')
+                if t_industry in ['nan', 'None']: t_industry = ''
+
+                b_scope = str(row.get('经营范围') or '')
+                if b_scope in ['nan', 'None']: b_scope = ''
+
+                if not company_name and not t_industry and not b_scope:
+                    db.update_single_diagnosis(table_name, record_id, is_empty=True)
+                    continue
+
+                res = self.matcher.match(company_name, t_industry, b_scope, "")
+                db.update_single_diagnosis(table_name, record_id, res)
+
+                # 每跑 5 条汇报一次进度
+                if (idx + 1) % 5 == 0 or (idx + 1) == len(pending_records):
+                    logger.info(f"  -> 当前批次进度: 已诊断并安全存入 {idx + 1} / {len(pending_records)} 家")
