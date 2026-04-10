@@ -10,6 +10,7 @@ def setup_logger(name: str = "enterprise_pipeline", log_dir: str = "logs") -> lo
     logger.setLevel(logging.INFO)
     if logger.handlers:
         return logger
+    logger.propagate = False
     log_file = log_path / f"{name}_{datetime.now().strftime('%Y%m%d')}.log"
     file_handler = logging.FileHandler(log_file, encoding='utf-8')
     console_handler = logging.StreamHandler()
