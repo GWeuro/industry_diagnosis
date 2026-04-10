@@ -425,16 +425,37 @@ class DatabaseManager:
     def get_pending_diagnosis_companies(self, table_name, limit=500):
         """获取尚未进行智能诊断的企业（已增强抗脏数据干扰能力）"""
         try:
-            # 增强型 WHERE 过滤：清理早期测试留下的 'nan', 'None', 或 0.0 置信度的脏数据
+            # 把 commercial_users 的当前行业名称/代码按企业名聚合后带出，供第二层多层级模糊匹配使用
             sql = f"""
-                SELECT id, "系统匹配企业名称", "原文件导入名称", "国标行业门类", "国标行业大类", "国标行业中类", "国标行业小类", "经营范围"
-                FROM {table_name}
-                WHERE "suggested_industry_name" IS NULL 
-                   OR TRIM("suggested_industry_name") = ''
-                   OR "suggested_industry_name" IN ('nan', 'None', 'NaN', 'null', 'NULL')
-                   OR "match_confidence" IS NULL
-                   OR "match_confidence" = 0.0
-                ORDER BY id ASC
+                SELECT
+                    ci.id,
+                    ci."系统匹配企业名称",
+                    ci."原文件导入名称",
+                    ci."国标行业门类",
+                    ci."国标行业大类",
+                    ci."国标行业中类",
+                    ci."国标行业小类",
+                    ci."经营范围",
+                    cu."国网行业名称候选",
+                    cu."国网行业代码候选"
+                FROM {table_name} ci
+                LEFT JOIN (
+                    SELECT
+                        "用户名",
+                        STRING_AGG(DISTINCT TRIM("行业名称"), '||')
+                            FILTER (WHERE "行业名称" IS NOT NULL AND TRIM("行业名称") <> '') AS "国网行业名称候选",
+                        STRING_AGG(DISTINCT TRIM("行业代码"), '||')
+                            FILTER (WHERE "行业代码" IS NOT NULL AND TRIM("行业代码") <> '') AS "国网行业代码候选"
+                    FROM commercial_users
+                    GROUP BY "用户名"
+                ) cu
+                    ON cu."用户名" = ci."原文件导入名称"
+                WHERE ci."suggested_industry_name" IS NULL
+                   OR TRIM(ci."suggested_industry_name") = ''
+                   OR ci."suggested_industry_name" IN ('nan', 'None', 'NaN', 'null', 'NULL')
+                   OR ci."match_confidence" IS NULL
+                   OR ci."match_confidence" = 0.0
+                ORDER BY ci.id ASC
                 LIMIT %s
             """
             self.cursor.execute(sql, (limit,))
