@@ -126,20 +126,40 @@ class TianyanchaProcessor:
             for idx, row in enumerate(pending_records):
                 record_id = row['id']
                 company_name = str(row.get('系统匹配企业名称') or row.get('原文件导入名称') or '')
-
-                t_industry = str(
-                    row.get('国标行业小类') or row.get('国标行业中类') or row.get('国标行业大类') or row.get(
-                        '国标行业门类') or '')
-                if t_industry in ['nan', 'None']: t_industry = ''
+                tianyancha_industries = {
+                    '国标行业门类': row.get('国标行业门类'),
+                    '国标行业大类': row.get('国标行业大类'),
+                    '国标行业中类': row.get('国标行业中类'),
+                    '国标行业小类': row.get('国标行业小类'),
+                }
+                has_tianyancha_industry = any(
+                    str(value).strip() not in ['', 'nan', 'None', 'NaN', 'null', 'NULL']
+                    for value in tianyancha_industries.values()
+                    if value is not None
+                )
 
                 b_scope = str(row.get('经营范围') or '')
                 if b_scope in ['nan', 'None']: b_scope = ''
 
-                if not company_name and not t_industry and not b_scope:
+                current_sg_name = str(row.get('国网行业名称候选') or '')
+                if current_sg_name in ['nan', 'None']:
+                    current_sg_name = ''
+
+                current_sg_code = str(row.get('国网行业代码候选') or '')
+                if current_sg_code in ['nan', 'None']:
+                    current_sg_code = ''
+
+                if not company_name and not has_tianyancha_industry and not b_scope and not current_sg_name:
                     db.update_single_diagnosis(table_name, record_id, is_empty=True)
                     continue
 
-                res = self.matcher.match(company_name, t_industry, b_scope, "")
+                res = self.matcher.match(
+                    company_name,
+                    tianyancha_industries,
+                    b_scope,
+                    current_sg_name=current_sg_name,
+                    current_sg_code=current_sg_code,
+                )
                 db.update_single_diagnosis(table_name, record_id, res)
 
                 # 每跑 5 条汇报一次进度
