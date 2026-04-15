@@ -15,6 +15,7 @@ os.chdir(BASE_DIR)
 from config.database import *
 from src.db_manager import DatabaseManager
 from src.data_exporter import DataExporter
+from src.diagnosis_exporter import DiagnosisExporter
 from src.tianyancha_processor import TianyanchaProcessor
 from src.api_client import TianyanchaAPIClient
 from utils.logger import setup_logger
@@ -50,7 +51,8 @@ def main():
         print(" 3. 仅第二部分 (提示天眼查手动操作流程)")
         print(" 4. 仅第二部分 (调用 API 自动处理并入库)")
         print(" 5. 仅第三部分 (解析手工下载报告 -> 自动去重入库)")
-        mode = input("\n输入选项(1/2/3/4/5): ").strip()
+        print(" 6. 仅生成 Excel 诊断报告")
+        mode = input("\n输入选项(1/2/3/4/5/6): ").strip()
 
         run_api = False      # 是否进入 API 处理环节
         api_use_list = False # True=直接用内存列表调API；False=读取 export 文件调API
@@ -232,6 +234,18 @@ def main():
 
             processor.cleanup_old_backups()
             print("✓ 第三部分全部完成！")
+
+        # ---------------------------------------------------------
+        # 第四部分：Excel 诊断报告导出
+        # ---------------------------------------------------------
+        if mode == '6':
+            print_separator("第四部分: Excel 诊断报告导出")
+            report_path = DiagnosisExporter().export_from_db(
+                db,
+                TABLE_COMPANY_INFO,
+                TABLE_COMMERCIAL_USERS,
+            )
+            print(f"✓ Excel 诊断报告已生成: {report_path}")
 
         if mode == '1' and run_api:
             print_separator("🎉 完整流水线执行完毕！")

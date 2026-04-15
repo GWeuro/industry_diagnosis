@@ -43,4 +43,4 @@ LLM_TIMEOUT     = 30        # LLM 单次调用超时（秒）
 # Excel 文件路径（相对于项目根目录）
 GB_EXCEL_PATH   = "data/国民经济行业分类表.xlsx"
 SG_EXCEL_PATH   = "data/行业分类及行业代码.xlsx"
-REPORT_DIR      = "reports"
+REPORT_DIR      = "data/reports"
