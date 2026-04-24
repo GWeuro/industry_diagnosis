@@ -1,8 +1,10 @@
 # src/industry_matcher.py
 import csv
-import os
+import re
+from pathlib import Path
 from typing import Dict, List, Optional, Set, Tuple
 
+from openpyxl import load_workbook
 from rapidfuzz import fuzz
 
 from config.database import FUZZY_THRESHOLD
@@ -13,104 +15,144 @@ logger = setup_logger("industry_matcher")
 
 
 class IndustryMatcher:
-    """
-    国网行业标签核心匹配器 (三层匹配逻辑)
-    """
+    """国网行业标签核心匹配器，按 9 大业务场景产出明确诊断状态。"""
+
+    VALID_STATUSES = {"正确", "疑似错误", "无法匹配", "需人工复核"}
+    VIRTUAL_NODE_CODES = {"99AA", "AAAA"}
+    FALLBACK_TERMS = ("其他未列明", "未列明", "其他", "杂项")
 
     def __init__(self, data_dir: str = "data", fuzzy_threshold: Optional[float] = None):
-        self.sg_name_to_codes: Dict[str, Set[str]] = {}
-        self.sg_code_to_entry: Dict[str, Dict[str, str]] = {}
+        self.sg_code_to_nodes: Dict[str, List[Dict[str, object]]] = {}
+        self.sg_name_to_nodes: Dict[str, List[Dict[str, object]]] = {}
+        self.sg_leaf_codes: Set[str] = set()
+        self.sg_leaf_names: Set[str] = set()
+        self.gb_small_name_to_code: Dict[str, str] = {}
         self.agent = AgentFactory.create_agent()
         self.fuzzy_threshold = float(
             FUZZY_THRESHOLD if fuzzy_threshold is None else fuzzy_threshold
         )
         self._load_dictionaries(data_dir)
         logger.info(
-            "[IndustryMatcher] 初始化完成: data_dir=%s, fuzzy_threshold=%.1f",
+            "[IndustryMatcher] 初始化完成: data_dir=%s, sg_codes=%d, gb_small=%d, fuzzy_threshold=%.1f",
             data_dir,
+            len(self.sg_code_to_nodes),
+            len(self.gb_small_name_to_code),
             self.fuzzy_threshold,
         )
 
     def _load_dictionaries(self, data_dir: str) -> None:
-        filepath = os.path.join(data_dir, "行业分类及行业代码.csv")
-        if not os.path.exists(filepath):
-            logger.warning(f"[IndustryMatcher] 字典文件不存在: {filepath}。第一层匹配可能失效，请确保文件路径正确。")
-            return
+        sg_path = self._find_data_file(data_dir, "全行业.xlsx")
+        gb_path = self._find_data_file(data_dir, "国民经济行业分类表.csv")
 
-        try:
-            with open(filepath, mode="r", encoding="utf-8-sig") as f:
-                reader = csv.DictReader(f)
-                count = 0
-                for row in reader:
-                    name = row.get("行业名称", "").strip()
-                    code = row.get("行业代码", "").strip()
-                    parent_code = row.get("父行业名称", "").strip()
-                    if not name or not code:
-                        continue
+        if sg_path:
+            self._load_state_grid_dictionary(sg_path)
+        else:
+            logger.warning("[IndustryMatcher] 未找到全行业.xlsx，国网末级判断将不可用。")
 
-                    self.sg_name_to_codes.setdefault(name, set()).add(code)
-                    self.sg_code_to_entry[code] = {
-                        "name": name,
-                        "code": code,
-                        "parent_code": parent_code,
-                    }
-                    count += 1
-            logger.info(f"[IndustryMatcher] 成功加载国网行业字典，共 {count} 条条目。")
-        except Exception as e:
-            logger.error(f"[IndustryMatcher] 加载字典文件失败: {e}")
+        if gb_path:
+            self._load_gb_dictionary(gb_path)
+        else:
+            logger.warning("[IndustryMatcher] 未找到国民经济行业分类表.csv，国标小类代码补齐将不可用。")
+
+    @staticmethod
+    def _find_data_file(data_dir: str, filename: str) -> Optional[Path]:
+        candidates = [
+            Path(data_dir) / filename,
+            Path.cwd() / data_dir / filename,
+            Path.cwd() / ".." / ".." / "00_raw" / filename,
+            Path(__file__).resolve().parents[3] / "00_raw" / filename,
+        ]
+        for path in candidates:
+            resolved = path.resolve()
+            if resolved.exists():
+                return resolved
+        return None
+
+    @staticmethod
+    def _clean(value: object) -> str:
+        if value is None:
+            return ""
+        text = str(value).strip()
+        if text in {"", "-", "nan", "None", "NaN", "null", "NULL"}:
+            return ""
+        return text
+
+    @classmethod
+    def _normalize_name(cls, value: object) -> str:
+        text = cls._clean(value)
+        text = text.replace("（", "(").replace("）", ")")
+        text = re.sub(r"^[\(]?[一二三四五六七八九十]+[、.)]\s*", "", text)
+        text = re.sub(r"^\d+[.、]?\s*", "", text)
+        text = re.sub(r"\s+", "", text)
+        return text
 
     @staticmethod
     def _split_candidates(raw_value: Optional[str]) -> List[str]:
-        if raw_value is None:
+        value = IndustryMatcher._clean(raw_value)
+        if not value:
             return []
+        return [part.strip() for part in value.split("||") if part.strip()]
 
-        value = str(raw_value).strip()
-        if not value or value in {"nan", "None", "NaN", "null", "NULL"}:
-            return []
+    def _load_state_grid_dictionary(self, filepath: Path) -> None:
+        wb = load_workbook(filepath, data_only=True)
+        ws = wb.active
+        loaded_rows = 0
 
-        parts = [part.strip() for part in value.split("||")]
-        return [part for part in parts if part]
-
-    def _collect_sg_hierarchy_candidates(self, names: List[str], codes: List[str]) -> List[Dict[str, str]]:
-        candidates: List[Dict[str, str]] = []
-        seen_pairs: Set[Tuple[str, str]] = set()
-
-        def append_candidate(name: str, code: str) -> None:
-            normalized_name = (name or "").strip()
-            normalized_code = (code or "").strip()
-            if not normalized_name:
-                return
-            key = (normalized_name, normalized_code)
-            if key in seen_pairs:
-                return
-            seen_pairs.add(key)
-            candidates.append({"name": normalized_name, "code": normalized_code})
-
-        for name in names:
-            append_candidate(name, "")
-
-        for raw_code in codes:
-            code = raw_code.strip()
-            visited_codes: Set[str] = set()
-            while code and code not in visited_codes:
-                visited_codes.add(code)
-                entry = self.sg_code_to_entry.get(code)
-                if not entry:
-                    break
-                append_candidate(entry["name"], entry["code"])
-                parent_code = entry.get("parent_code", "").strip()
-                if not parent_code or parent_code == code:
-                    break
-                code = parent_code
-
-        for name in names:
-            for code in sorted(self.sg_name_to_codes.get(name, set())):
-                entry = self.sg_code_to_entry.get(code)
-                if not entry:
+        for row_idx in range(2, ws.max_row + 1):
+            row_nodes: List[Dict[str, object]] = []
+            for level, code_col, name_col in [
+                (1, 1, 2),
+                (2, 3, 4),
+                (3, 5, 6),
+                (4, 7, 8),
+                (5, 9, 10),
+            ]:
+                code = self._clean(ws.cell(row_idx, code_col).value)
+                name = self._clean(ws.cell(row_idx, name_col).value)
+                if not code and not name:
                     continue
-                append_candidate(entry["name"], entry["code"])
+                row_nodes.append(
+                    {
+                        "row": row_idx,
+                        "level": level,
+                        "code": code,
+                        "name": name,
+                        "norm_name": self._normalize_name(name),
+                    }
+                )
 
-        return candidates
+            if not row_nodes:
+                continue
+
+            leaf = next((node for node in row_nodes if node["name"]), row_nodes[0])
+            loaded_rows += 1
+            for index, node in enumerate(row_nodes):
+                node["is_leaf"] = node is leaf
+                node["chain"] = row_nodes
+                node["ancestors"] = row_nodes[index + 1 :]
+                code = str(node["code"])
+                norm_name = str(node["norm_name"])
+                if code:
+                    self.sg_code_to_nodes.setdefault(code, []).append(node)
+                if norm_name:
+                    self.sg_name_to_nodes.setdefault(norm_name, []).append(node)
+                if node["is_leaf"]:
+                    if code:
+                        self.sg_leaf_codes.add(code)
+                    if norm_name:
+                        self.sg_leaf_names.add(norm_name)
+
+        logger.info("[IndustryMatcher] 成功加载国网全行业字典: %s, 行数=%d", filepath, loaded_rows)
+
+    def _load_gb_dictionary(self, filepath: Path) -> None:
+        with filepath.open("r", encoding="utf-8-sig", newline="") as f:
+            reader = csv.DictReader(f)
+            for row in reader:
+                small_name = self._normalize_name(row.get("类别名称"))
+                small_code = self._clean(row.get("小类"))
+                if small_name and small_code:
+                    self.gb_small_name_to_code[small_name] = small_code
+        logger.info("[IndustryMatcher] 成功加载国标小类字典: %s, 小类=%d", filepath, len(self.gb_small_name_to_code))
 
     @staticmethod
     def _collect_tianyancha_candidates(tianyancha_industries: Optional[Dict[str, str]]) -> List[Dict[str, str]]:
@@ -123,156 +165,161 @@ class IndustryMatcher:
             ("国标行业中类", "中类"),
             ("国标行业小类", "小类"),
         ]
-
         candidates: List[Dict[str, str]] = []
         seen_names: Set[str] = set()
         for field_name, level_name in ordered_levels:
-            raw_value = tianyancha_industries.get(field_name, "")
-            value = str(raw_value).strip()
-            if not value or value in {"nan", "None", "NaN", "null", "NULL"}:
+            value = IndustryMatcher._clean(tianyancha_industries.get(field_name, ""))
+            norm_name = IndustryMatcher._normalize_name(value)
+            if not value or norm_name in seen_names:
                 continue
-            if value in seen_names:
-                continue
-            seen_names.add(value)
-            candidates.append({"name": value, "level": level_name})
+            seen_names.add(norm_name)
+            candidates.append({"name": value, "norm_name": norm_name, "level": level_name})
         return candidates
 
-    def _match_layer_1(self, tianyancha_candidates: List[Dict[str, str]]) -> Optional[DiagnosisResult]:
-        for candidate in tianyancha_candidates:
-            matched_codes = sorted(self.sg_name_to_codes.get(candidate["name"], set()))
-            if not matched_codes:
-                continue
-            matched_code = matched_codes[0]
-            logger.info(
-                "[IndustryMatcher] 命中第一层: level=%s, name=%s, code=%s",
-                candidate["level"],
-                candidate["name"],
-                matched_code,
-            )
-            return DiagnosisResult(
-                1.0,
-                candidate["name"],
-                matched_code,
-                f"精确匹配：天眼查{candidate['level']}【{candidate['name']}】与国网行业字典完全一致",
-            )
-        return None
+    def _resolve_current_nodes(self, names: List[str], codes: List[str]) -> List[Dict[str, object]]:
+        resolved: List[Dict[str, object]] = []
+        seen: Set[Tuple[str, str, int]] = set()
+        norm_names = {self._normalize_name(name) for name in names if self._normalize_name(name)}
 
-    def _match_layer_2(
+        def append_node(node: Dict[str, object]) -> None:
+            key = (str(node.get("code", "")), str(node.get("norm_name", "")), int(node.get("level", 0)))
+            if key in seen:
+                return
+            seen.add(key)
+            resolved.append(node)
+
+        for code in codes:
+            for node in self.sg_code_to_nodes.get(code, []):
+                if norm_names and str(node.get("norm_name", "")) not in norm_names:
+                    continue
+                append_node(node)
+
+        if resolved:
+            return resolved
+
+        for name in names:
+            for node in self.sg_name_to_nodes.get(self._normalize_name(name), []):
+                append_node(node)
+
+        return resolved
+
+    def _has_fallback_term(self, name: str) -> bool:
+        norm_name = self._normalize_name(name)
+        return any(term in norm_name for term in self.FALLBACK_TERMS)
+
+    def _gb_small_suggestion(self, candidates: List[Dict[str, str]]) -> Tuple[str, str]:
+        small = next((item for item in candidates if item["level"] == "小类"), None)
+        if not small:
+            return "", ""
+        return small["name"], self.gb_small_name_to_code.get(str(small["norm_name"]), "")
+
+    @staticmethod
+    def _node_summary(node: Optional[Dict[str, object]]) -> Dict[str, object]:
+        if not node:
+            return {}
+        return {
+            "code": str(node.get("code", "")),
+            "name": str(node.get("name", "")),
+            "level": int(node.get("level", 0)),
+            "is_leaf": bool(node.get("is_leaf")),
+            "ancestors": [
+                {
+                    "code": str(ancestor.get("code", "")),
+                    "name": str(ancestor.get("name", "")),
+                    "level": int(ancestor.get("level", 0)),
+                }
+                for ancestor in node.get("ancestors", [])
+            ],
+        }
+
+    @staticmethod
+    def _result(
+        confidence: float,
+        name: str,
+        code: str,
+        explanation: str,
+        status: str,
+        scenario: str,
+    ) -> DiagnosisResult:
+        return DiagnosisResult(confidence, name, code, explanation, status, scenario)
+
+    def _call_llm(
         self,
         company_name: str,
+        business_scope: str,
+        current_node: Optional[Dict[str, object]],
         tianyancha_candidates: List[Dict[str, str]],
-        current_sg_names: List[str],
-        current_sg_codes: List[str],
-    ) -> Optional[DiagnosisResult]:
-        sg_candidates = self._collect_sg_hierarchy_candidates(current_sg_names, current_sg_codes)
-        if not sg_candidates or not tianyancha_candidates:
-            logger.info(
-                "[IndustryMatcher] 第二层跳过: company=%s, sg_candidates=%d, ty_candidates=%d",
-                company_name,
-                len(sg_candidates),
-                len(tianyancha_candidates),
-            )
-            return None
-
-        level_priority = {"门类": 1, "大类": 2, "中类": 3, "小类": 4}
-        best_match: Optional[Dict[str, object]] = None
-        scored_candidates: List[Dict[str, object]] = []
-        for sg_candidate in sg_candidates:
-            sg_name = sg_candidate["name"]
-            for ty_candidate in tianyancha_candidates:
-                ty_name = ty_candidate["name"]
-                token_score = float(fuzz.token_sort_ratio(sg_name, ty_name))
-                partial_score = float(fuzz.partial_ratio(sg_name, ty_name))
-                final_score = max(token_score, partial_score)
-                candidate_meta = {
-                    "score": final_score,
-                    "token_score": token_score,
-                    "partial_score": partial_score,
-                    "sg_name": sg_name,
-                    "sg_code": sg_candidate["code"],
-                    "ty_name": ty_name,
-                    "ty_level": ty_candidate["level"],
-                    "level_priority": level_priority.get(ty_candidate["level"], 0),
-                    "has_code": 1 if sg_candidate["code"] else 0,
-                }
-                scored_candidates.append(candidate_meta)
-
-                if best_match is None:
-                    best_match = candidate_meta
-                    continue
-
-                best_key = (
-                    float(best_match["score"]),
-                    int(best_match["level_priority"]),
-                    int(best_match["has_code"]),
-                    len(str(best_match["ty_name"])),
-                )
-                candidate_key = (
-                    final_score,
-                    candidate_meta["level_priority"],
-                    candidate_meta["has_code"],
-                    len(ty_name),
-                )
-                if candidate_key > best_key:
-                    best_match = candidate_meta
-
-        ranked_candidates = sorted(
-            scored_candidates,
-            key=lambda item: (
-                float(item["score"]),
-                int(item["level_priority"]),
-                int(item["has_code"]),
-                len(str(item["ty_name"])),
-            ),
-            reverse=True,
-        )
-        top_candidates = ranked_candidates[:3]
-        top_summary = "; ".join(
-            (
-                f"国网[{item['sg_name']}/{item['sg_code'] or '-'}] vs "
-                f"天眼查{item['ty_level']}[{item['ty_name']}] "
-                f"score={float(item['score']):.1f}"
-                f"(token={float(item['token_score']):.1f},partial={float(item['partial_score']):.1f})"
-            )
-            for item in top_candidates
-        )
-
-        if not best_match or float(best_match["score"]) < self.fuzzy_threshold:
-            logger.info(
-                "[IndustryMatcher] 第二层未命中: company=%s, threshold=%.1f, sg_candidates=%d, ty_candidates=%d, top=%s",
-                company_name,
-                self.fuzzy_threshold,
-                len(sg_candidates),
-                len(tianyancha_candidates),
-                top_summary or "无候选",
-            )
-            return None
-
+        expected_status: str,
+        scenario: str,
+        reason: str,
+    ) -> DiagnosisResult:
+        current_name = str(current_node.get("name", "")) if current_node else ""
+        gb_small_name, gb_small_code = self._gb_small_suggestion(tianyancha_candidates)
+        context = {
+            "expected_status": expected_status,
+            "scenario": scenario,
+            "reason": reason,
+            "state_grid_current": self._node_summary(current_node),
+            "tianyancha_gb_candidates": tianyancha_candidates,
+            "gb_small_suggestion": {"name": gb_small_name, "code": gb_small_code},
+        }
         logger.info(
-            "[IndustryMatcher] 命中第二层: company=%s, threshold=%.1f, sg_candidates=%d, ty_candidates=%d, "
-            "winner=国网[%s/%s] vs 天眼查%s[%s], score=%.1f(token=%.1f, partial=%.1f), top=%s",
+            "[IndustryMatcher] 触发 LLM: company=%s, scenario=%s, expected_status=%s, reason=%s",
             company_name,
-            self.fuzzy_threshold,
-            len(sg_candidates),
-            len(tianyancha_candidates),
-            best_match["sg_name"],
-            best_match["sg_code"] or "-",
-            best_match["ty_level"],
-            best_match["ty_name"],
-            float(best_match["score"]),
-            float(best_match["token_score"]),
-            float(best_match["partial_score"]),
-            top_summary,
+            scenario,
+            expected_status,
+            reason,
         )
-        return DiagnosisResult(
-            round(float(best_match["score"]) / 100.0, 4),
-            str(best_match["sg_name"]),
-            str(best_match["sg_code"]),
-            "相似度匹配："
-            f"国网多层级候选【{best_match['sg_name']}】与天眼查{best_match['ty_level']}【{best_match['ty_name']}】"
-            f"命中最高分 {float(best_match['score']):.1f} "
-            f"(token_sort={float(best_match['token_score']):.1f}, partial={float(best_match['partial_score']):.1f})",
-        )
+        result = self.agent.diagnose(company_name, business_scope, current_name, context)
+        if not result.diagnosis_status:
+            result.diagnosis_status = expected_status
+        if result.diagnosis_status not in self.VALID_STATUSES:
+            result.diagnosis_status = expected_status
+        if not result.diagnosis_scenario:
+            result.diagnosis_scenario = scenario
+        if not result.suggested_industry_name and gb_small_name:
+            result.suggested_industry_name = gb_small_name
+        if not result.suggested_industry_code and gb_small_code:
+            result.suggested_industry_code = gb_small_code
+        return result
+
+    def _exact_match_gb(self, names: List[str], tianyancha_candidates: List[Dict[str, str]]) -> Optional[Dict[str, str]]:
+        norm_names = {self._normalize_name(name) for name in names if self._normalize_name(name)}
+        for candidate in reversed(tianyancha_candidates):
+            if candidate["norm_name"] in norm_names:
+                return candidate
+        return None
+
+    def _fuzzy_match_gb(self, name: str, tianyancha_candidates: List[Dict[str, str]]) -> Optional[Dict[str, object]]:
+        if not name or not tianyancha_candidates:
+            return None
+        best_match: Optional[Dict[str, object]] = None
+        level_priority = {"门类": 1, "大类": 2, "中类": 3, "小类": 4}
+        for candidate in tianyancha_candidates:
+            token_score = float(fuzz.token_sort_ratio(name, candidate["name"]))
+            partial_score = float(fuzz.partial_ratio(name, candidate["name"]))
+            score = max(token_score, partial_score)
+            item = {
+                "score": score,
+                "token_score": token_score,
+                "partial_score": partial_score,
+                "name": candidate["name"],
+                "level": candidate["level"],
+                "level_priority": level_priority.get(candidate["level"], 0),
+            }
+            if best_match is None or (
+                score,
+                int(item["level_priority"]),
+                len(str(candidate["name"])),
+            ) > (
+                float(best_match["score"]),
+                int(best_match["level_priority"]),
+                len(str(best_match["name"])),
+            ):
+                best_match = item
+        if best_match and float(best_match["score"]) >= self.fuzzy_threshold:
+            return best_match
+        return None
 
     def match(
         self,
@@ -284,38 +331,159 @@ class IndustryMatcher:
     ) -> DiagnosisResult:
         logger.info("[IndustryMatcher] 开始诊断企业: %s", company_name)
 
+        company = self._clean(company_name)
+        scope = self._clean(business_scope)
         current_sg_names = self._split_candidates(current_sg_name)
         current_sg_codes = self._split_candidates(current_sg_code)
         tianyancha_candidates = self._collect_tianyancha_candidates(tianyancha_industries)
         logger.info(
             "[IndustryMatcher] 输入摘要: company=%s, sg_names=%s, sg_codes=%s, ty_candidates=%s, has_business_scope=%s",
-            company_name,
+            company,
             current_sg_names,
             current_sg_codes,
             [f"{item['level']}:{item['name']}" for item in tianyancha_candidates],
-            bool((business_scope or "").strip()),
+            bool(scope),
         )
 
-        result_layer_1 = self._match_layer_1(tianyancha_candidates)
-        if result_layer_1:
-            return result_layer_1
+        if not company or (not current_sg_names and not current_sg_codes):
+            return self._result(
+                -1.0,
+                "需人工复核",
+                "",
+                "基础比对数据严重缺失，无法执行自动化诊断",
+                "需人工复核",
+                "场景9",
+            )
 
-        result_layer_2 = self._match_layer_2(
-            company_name,
+        if any(code in self.VIRTUAL_NODE_CODES for code in current_sg_codes):
+            return self._result(
+                0.0,
+                "",
+                "",
+                "命中国网虚拟节点黑名单，内部纯统计节点无实体国标映射意义",
+                "无法匹配",
+                "场景8",
+            )
+
+        if not tianyancha_candidates and not scope:
+            return self._result(
+                -1.0,
+                "需人工复核",
+                "",
+                "天眼查国标行业与经营范围均缺失，无法执行自动化诊断",
+                "需人工复核",
+                "场景9",
+            )
+
+        current_nodes = self._resolve_current_nodes(current_sg_names, current_sg_codes)
+        if not current_nodes:
+            return self._call_llm(
+                company,
+                scope,
+                None,
+                tianyancha_candidates,
+                "需人工复核",
+                "场景9",
+                "国网行业无法在全行业字典中定位",
+            )
+
+        current_node = current_nodes[0]
+        current_name = str(current_node.get("name", ""))
+        current_code = str(current_node.get("code", ""))
+        is_leaf = bool(current_node.get("is_leaf"))
+
+        if not is_leaf:
+            return self._call_llm(
+                company,
+                scope,
+                current_node,
+                tianyancha_candidates,
+                "疑似错误",
+                "场景4",
+                "国网当前行业不是最末级，触发精度升级",
+            )
+
+        if self._has_fallback_term(current_name):
+            return self._call_llm(
+                company,
+                scope,
+                current_node,
+                tianyancha_candidates,
+                "疑似错误",
+                "场景6",
+                "国网当前行业为兜底词汇，禁止仅凭字面相似度直接通过",
+            )
+
+        exact_leaf_match = self._exact_match_gb([current_name], tianyancha_candidates)
+        if exact_leaf_match:
+            return self._result(
+                1.0,
+                current_name,
+                current_code,
+                f"子类实现精准匹配：国网最末级行业【{current_name}】与国标{exact_leaf_match['level']}【{exact_leaf_match['name']}】相符，保留营销档案中原行业",
+                "正确",
+                "场景1",
+            )
+
+        fuzzy_leaf_match = self._fuzzy_match_gb(current_name, tianyancha_candidates)
+        if fuzzy_leaf_match:
+            return self._result(
+                round(float(fuzzy_leaf_match["score"]) / 100.0, 4),
+                current_name,
+                current_code,
+                f"现场高精行业与国标{fuzzy_leaf_match['level']}【{fuzzy_leaf_match['name']}】高相似，score={float(fuzzy_leaf_match['score']):.1f}，保留国网侧高精度分类",
+                "正确",
+                "场景5",
+            )
+
+        ancestor_names = [str(node.get("name", "")) for node in current_node.get("ancestors", [])]
+        exact_parent_match = self._exact_match_gb(ancestor_names, tianyancha_candidates)
+        if exact_parent_match:
+            return self._call_llm(
+                company,
+                scope,
+                current_node,
+                tianyancha_candidates,
+                "疑似错误",
+                "场景2",
+                f"国网上级行业【{exact_parent_match['name']}】与国标{exact_parent_match['level']}相符，但最末级行业存在偏差",
+            )
+
+        best_parent_match = None
+        for ancestor_name in ancestor_names:
+            match = self._fuzzy_match_gb(ancestor_name, tianyancha_candidates)
+            if not match:
+                continue
+            if best_parent_match is None or float(match["score"]) > float(best_parent_match["score"]):
+                best_parent_match = match
+        if best_parent_match:
+            return self._call_llm(
+                company,
+                scope,
+                current_node,
+                tianyancha_candidates,
+                "疑似错误",
+                "场景2",
+                f"国网上级行业与国标{best_parent_match['level']}高相似，但最末级行业存在偏差",
+            )
+
+        if tianyancha_candidates:
+            return self._call_llm(
+                company,
+                scope,
+                current_node,
+                tianyancha_candidates,
+                "无法匹配",
+                "场景3",
+                "国网最末级及其上级链均未命中国标任一级，原标签与国标体系完全错位",
+            )
+
+        return self._call_llm(
+            company,
+            scope,
+            current_node,
             tianyancha_candidates,
-            current_sg_names,
-            current_sg_codes,
-        )
-        if result_layer_2:
-            return result_layer_2
-
-        logger.info(
-            "[IndustryMatcher] [%s] 触发第三层匹配 (LLM Agent 诊断): second_layer_threshold=%.1f",
-            company_name,
-            self.fuzzy_threshold,
-        )
-        return self.agent.diagnose(
-            company_name,
-            business_scope,
-            current_sg_names[0] if current_sg_names else "",
+            "正确",
+            "场景7",
+            "缺少国标结构化行业，仅能由大模型依据经营范围判断跨体系语义等价",
         )

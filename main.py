@@ -51,8 +51,10 @@ def main():
         print(" 3. 仅第二部分 (提示天眼查手动操作流程)")
         print(" 4. 仅第二部分 (调用 API 自动处理并入库)")
         print(" 5. 仅第三部分 (解析手工下载报告 -> 自动去重入库)")
-        print(" 6. 仅生成 Excel 诊断报告")
-        mode = input("\n输入选项(1/2/3/4/5/6): ").strip()
+        print(" 6. 全量重跑行业诊断 (清空旧诊断结果 -> 按最新规则重跑)")
+        print(" 7. 继续未完成行业诊断 (断点续传，不清空旧结果)")
+        print(" 8. 仅生成 Excel 诊断报告")
+        mode = input("\n输入选项(1/2/3/4/5/6/7/8): ").strip()
 
         run_api = False      # 是否进入 API 处理环节
         api_use_list = False # True=直接用内存列表调API；False=读取 export 文件调API
@@ -236,9 +238,36 @@ def main():
             print("✓ 第三部分全部完成！")
 
         # ---------------------------------------------------------
-        # 第四部分：Excel 诊断报告导出
+        # 第四部分：按最新规则全量重跑行业诊断
         # ---------------------------------------------------------
         if mode == '6':
+            print_separator("第四部分: 全量重跑行业诊断")
+            print("此操作会清空 company_info 中已有的诊断结果字段，然后按最新匹配规则重新诊断全部企业。")
+            print("不会删除企业基础信息、天眼查国标行业数据或国网营销档案行业数据。")
+            ans = ask_yes_no("确认清空旧诊断结果并全量重跑？(y/n): ")
+            if ans == 'y':
+                reset_count = db.reset_all_diagnosis_results(TABLE_COMPANY_INFO)
+                print(f"✓ 已清空 {reset_count} 条企业诊断结果，开始按最新规则重跑...")
+                processor = TianyanchaProcessor(retention_days=BACKUP_RETENTION_DAYS)
+                processor.run_diagnosis_pipeline(db, TABLE_COMPANY_INFO)
+                print("✓ 全量行业诊断重跑完成！")
+            else:
+                print("已取消全量重跑。")
+
+        # ---------------------------------------------------------
+        # 第五部分：继续未完成行业诊断
+        # ---------------------------------------------------------
+        if mode == '7':
+            print_separator("第五部分: 继续未完成行业诊断")
+            print("本模式不会清空任何旧结果，只会继续处理尚未完成诊断的企业。")
+            processor = TianyanchaProcessor(retention_days=BACKUP_RETENTION_DAYS)
+            processor.run_diagnosis_pipeline(db, TABLE_COMPANY_INFO)
+            print("✓ 未完成行业诊断续跑完成！")
+
+        # ---------------------------------------------------------
+        # 第六部分：Excel 诊断报告导出
+        # ---------------------------------------------------------
+        if mode == '8':
             print_separator("第四部分: Excel 诊断报告导出")
             report_path = DiagnosisExporter().export_from_db(
                 db,
