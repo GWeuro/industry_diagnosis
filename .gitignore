@@ -39,3 +39,6 @@ Thumbs.db
 
 #idea files
 .idea/
+
+# Local Codex instructions
+AGENTS.md
