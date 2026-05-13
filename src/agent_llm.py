@@ -141,25 +141,25 @@ def _is_timeout_error(error: object) -> bool:
     return any(keyword in text for keyword in timeout_keywords)
 
 
-class OllamaAgent(BaseAgent):
+class LocalLLMAgent(BaseAgent):
     def __init__(self):
         from openai import OpenAI
-        api_key = os.getenv("OLLAMA_API_KEY", os.getenv("LLM_API_KEY", "ollama"))
-        base_url = os.getenv("OLLAMA_BASE_URL", os.getenv("LLM_BASE_URL", "http://localhost:11434/v1/"))
-        self.model_name = os.getenv("OLLAMA_MODEL_NAME", os.getenv("LLM_MODEL_NAME", "qwen3:14b"))
-        self.timeout = float(os.getenv("OLLAMA_TIMEOUT", os.getenv("LLM_TIMEOUT", "180")))
-        self.max_retries = int(os.getenv("OLLAMA_MAX_RETRIES", os.getenv("LLM_MAX_RETRIES", "2")))
-        self.retry_sleep_seconds = float(os.getenv("OLLAMA_RETRY_SLEEP_SECONDS", "5"))
-        self.timeout_fallback = os.getenv("OLLAMA_TIMEOUT_FALLBACK", "temporary_mock").strip().lower()
+        api_key = os.getenv("LLM_API_KEY", "local")
+        base_url = os.getenv("LLM_BASE_URL", "http://localhost:11434/v1/")
+        self.model_name = os.getenv("LLM_MODEL_NAME", "qwen3:14b")
+        self.timeout = float(os.getenv("LLM_TIMEOUT", "180"))
+        self.max_retries = int(os.getenv("LLM_MAX_RETRIES", "2"))
+        self.retry_sleep_seconds = float(os.getenv("LLM_RETRY_SLEEP_SECONDS", "5"))
+        self.timeout_fallback = os.getenv("LLM_TIMEOUT_FALLBACK", "temporary_mock").strip().lower()
 
         if not api_key:
-            logger.error("🚨 致命错误：未配置 OLLAMA_API_KEY/LLM_API_KEY！")
+            logger.error("🚨 致命错误：未配置 LLM_API_KEY！")
             self.client = None
         else:
             # 禁用 SDK 内置重试，统一在业务层记录重试与兜底行为。
             self.client = OpenAI(api_key=api_key, base_url=base_url, max_retries=0, timeout=self.timeout)
             logger.info(
-                "[OllamaAgent] 已初始化 base_url=%s, model=%s, timeout=%.1fs, max_retries=%d, timeout_fallback=%s",
+                "[LocalLLMAgent] 已初始化 base_url=%s, model=%s, timeout=%.1fs, max_retries=%d, timeout_fallback=%s",
                 base_url,
                 self.model_name,
                 self.timeout,
@@ -172,9 +172,9 @@ class OllamaAgent(BaseAgent):
                  diagnosis_context: Optional[dict] = None) -> DiagnosisResult:
         if not self.client:
             # 返回 -1.0 置信度，代表彻底失败，后续防死循环
-            return _failed_result("Ollama API配置缺失")
+            return _failed_result("LLM API配置缺失")
 
-        logger.info(f"[OllamaAgent] 正在调用本地大模型 ({self.model_name}) 诊断: {company_name}")
+        logger.info(f"[LocalLLMAgent] 正在调用本地大模型 ({self.model_name}) 诊断: {company_name}")
         system_prompt, user_prompt = _build_prompts(
             company_name,
             business_scope,
@@ -204,7 +204,7 @@ class OllamaAgent(BaseAgent):
                 last_error = e
                 if _is_timeout_error(e) and attempt < attempts:
                     logger.warning(
-                        "[OllamaAgent] 调用超时，准备重试: company=%s, attempt=%d/%d, sleep=%.1fs, error=%s",
+                        "[LocalLLMAgent] 调用超时，准备重试: company=%s, attempt=%d/%d, sleep=%.1fs, error=%s",
                         company_name,
                         attempt,
                         attempts,
@@ -217,7 +217,7 @@ class OllamaAgent(BaseAgent):
 
         if last_error and _is_timeout_error(last_error) and self.timeout_fallback == "temporary_mock":
             logger.error(
-                "[OllamaAgent] 连续超时，当前企业使用临时Mock占位并继续流水线: company=%s, attempts=%d, error=%s",
+                "[LocalLLMAgent] 连续超时，当前企业使用临时Mock占位并继续流水线: company=%s, attempts=%d, error=%s",
                 company_name,
                 attempts,
                 str(last_error)[:160],
@@ -232,17 +232,17 @@ class OllamaAgent(BaseAgent):
             result.diagnosis_status = "需人工复核"
             result.diagnosis_scenario = "临时Mock"
             result.diagnosis_explanation = (
-                f"[临时Mock-LLM超时] Ollama 连续 {attempts} 次调用超时，"
+                f"[临时Mock-LLM超时] LLM 连续 {attempts} 次调用超时，"
                 f"本次使用 Mock 占位；后续模式7会重新抓取该企业。原始错误：{str(last_error)[:120]}"
             )
             return result
 
-        logger.error(f"[OllamaAgent] API调用异常: {str(last_error)[:100]}")
-        raise LLMBackendError(f"Ollama 调用失败: {str(last_error)[:160]}") from last_error
+        logger.error(f"[LocalLLMAgent] API调用异常: {str(last_error)[:100]}")
+        raise LLMBackendError(f"LLM 调用失败: {str(last_error)[:160]}") from last_error
 
 
 # 兼容旧名称，避免其他模块或历史测试引用 RealLLMAgent 时失效。
-RealLLMAgent = OllamaAgent
+RealLLMAgent = LocalLLMAgent
 
 
 class GeminiAgent(BaseAgent):
@@ -298,13 +298,13 @@ class GeminiAgent(BaseAgent):
 
 
 class HybridAgent(BaseAgent):
-    """每天优先 Gemini；当日 Gemini 额度/限流失败后自动切换 Ollama。"""
+    """每天优先 Gemini；当日 Gemini 额度/限流失败后自动切换 LocalLLM。"""
 
     def __init__(self):
         self.gemini = GeminiAgent()
-        self.ollama = OllamaAgent()
+        self.local_llm = LocalLLMAgent()
         self.gemini_disabled_date: Optional[date] = None
-        logger.info("[HybridAgent] 已初始化：优先 Gemini，额度/限流后回退 Ollama")
+        logger.info("[HybridAgent] 已初始化：优先 Gemini，额度/限流后回退 LocalLLM")
 
     def _gemini_available_today(self) -> bool:
         today = date.today()
@@ -327,11 +327,11 @@ class HybridAgent(BaseAgent):
             except LLMBackendError:
                 if self.gemini.last_error_is_quota:
                     self.gemini_disabled_date = date.today()
-                    logger.warning("[HybridAgent] Gemini 今日不可用/额度/限流触发，后续自动切换 Ollama，明日重新尝试 Gemini")
+                    logger.warning("[HybridAgent] Gemini 今日不可用/额度/限流触发，后续自动切换 LocalLLM，明日重新尝试 Gemini")
                 else:
-                    logger.warning("[HybridAgent] Gemini 本次调用失败，当前企业切换 Ollama")
+                    logger.warning("[HybridAgent] Gemini 本次调用失败，当前企业切换 LocalLLM")
 
-        return self.ollama.diagnose(
+        return self.local_llm.diagnose(
             company_name,
             business_scope,
             original_industry_name,
@@ -345,8 +345,8 @@ class AgentFactory:
         from dotenv import load_dotenv
         load_dotenv()
         provider = os.getenv("LLM_PROVIDER", os.getenv("AGENT_TYPE", "mock")).lower()
-        if provider in {"real", "ollama"}:
-            return OllamaAgent()
+        if provider in {"real", "ollama", "local", "local_llm"}:
+            return LocalLLMAgent()
         if provider == "gemini":
             return GeminiAgent()
         if provider == "hybrid":

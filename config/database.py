@@ -37,8 +37,8 @@ API_AUTO_THRESHOLD = 100
 # 行业诊断配置
 FUZZY_THRESHOLD = 85        # 字符串相似度阈值：>=此值直接判定为"正确"
 LLM_TIMEOUT     = 30        # LLM 单次调用超时（秒）
-# OLLAMA_URL      = "http://localhost:11434"
-# OLLAMA_MODEL    = "qwen3.5:9b"
+# LLM_URL      = "http://localhost:11434"
+# LLM_MODEL    = "qwen3.5:9b"
 
 # Excel 文件路径（相对于项目根目录）
 GB_EXCEL_PATH   = "data/国民经济行业分类表.xlsx"
