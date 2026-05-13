@@ -207,11 +207,147 @@ class IndustryMatcher:
         norm_name = self._normalize_name(name)
         return any(term in norm_name for term in self.FALLBACK_TERMS)
 
-    def _gb_small_suggestion(self, candidates: List[Dict[str, str]]) -> Tuple[str, str]:
-        small = next((item for item in candidates if item["level"] == "小类"), None)
-        if not small:
-            return "", ""
-        return small["name"], self.gb_small_name_to_code.get(str(small["norm_name"]), "")
+    def _iter_leaf_nodes(self) -> List[Dict[str, object]]:
+        leaves: List[Dict[str, object]] = []
+        seen: Set[Tuple[str, str, int]] = set()
+        for nodes in self.sg_code_to_nodes.values():
+            for node in nodes:
+                if not bool(node.get("is_leaf")):
+                    continue
+                key = (
+                    str(node.get("code", "")),
+                    str(node.get("norm_name", "")),
+                    int(node.get("level", 0)),
+                )
+                if key in seen:
+                    continue
+                seen.add(key)
+                leaves.append(node)
+        return leaves
+
+    def _leaf_candidate_summary(
+        self,
+        leaf: Dict[str, object],
+        gb_candidate: Dict[str, str],
+        matched_node: Dict[str, object],
+        match_type: str,
+        score: float,
+    ) -> Dict[str, object]:
+        chain = list(leaf.get("chain", []))
+        path = [
+            str(node.get("name", ""))
+            for node in reversed(chain)
+            if self._clean(node.get("name", ""))
+        ]
+        return {
+            "code": str(leaf.get("code", "")),
+            "name": str(leaf.get("name", "")),
+            "path": " > ".join(path),
+            "matched_gb_level": gb_candidate["level"],
+            "matched_gb_name": gb_candidate["name"],
+            "matched_state_grid_name": str(matched_node.get("name", "")),
+            "match_type": match_type,
+            "score": round(score, 1),
+        }
+
+    def _state_grid_leaf_suggestions(
+        self,
+        candidates: List[Dict[str, str]],
+        limit: int = 30,
+    ) -> List[Dict[str, object]]:
+        if not candidates:
+            return []
+
+        level_priority = {"门类": 1, "大类": 2, "中类": 3, "小类": 4}
+        ordered_candidates = sorted(
+            candidates,
+            key=lambda item: level_priority.get(item["level"], 0),
+            reverse=True,
+        )
+        leaves = self._iter_leaf_nodes()
+
+        def dedupe(items: List[Dict[str, object]]) -> List[Dict[str, object]]:
+            unique: List[Dict[str, object]] = []
+            seen_codes: Set[str] = set()
+            for item in sorted(
+                items,
+                key=lambda value: (
+                    float(value["score"]),
+                    level_priority.get(str(value["matched_gb_level"]), 0),
+                    len(str(value["name"])),
+                ),
+                reverse=True,
+            ):
+                code = str(item.get("code", ""))
+                if code in seen_codes:
+                    continue
+                seen_codes.add(code)
+                unique.append(item)
+                if len(unique) >= limit:
+                    break
+            return unique
+
+        for gb_candidate in ordered_candidates:
+            exact_matches: List[Dict[str, object]] = []
+            for leaf in leaves:
+                for chain_node in leaf.get("chain", []):
+                    if str(chain_node.get("norm_name", "")) == gb_candidate["norm_name"]:
+                        exact_matches.append(
+                            self._leaf_candidate_summary(leaf, gb_candidate, chain_node, "exact", 100.0)
+                        )
+                        break
+            if exact_matches:
+                return dedupe(exact_matches)
+
+        fuzzy_matches: List[Dict[str, object]] = []
+        for gb_candidate in ordered_candidates:
+            for leaf in leaves:
+                best_node: Optional[Dict[str, object]] = None
+                best_score = 0.0
+                for chain_node in leaf.get("chain", []):
+                    score = max(
+                        float(fuzz.token_sort_ratio(str(chain_node.get("name", "")), gb_candidate["name"])),
+                        float(fuzz.partial_ratio(str(chain_node.get("name", "")), gb_candidate["name"])),
+                    )
+                    if score > best_score:
+                        best_score = score
+                        best_node = chain_node
+                if best_node and best_score >= self.fuzzy_threshold:
+                    fuzzy_matches.append(
+                        self._leaf_candidate_summary(leaf, gb_candidate, best_node, "fuzzy", best_score)
+                    )
+        return dedupe(fuzzy_matches)
+
+    def _find_leaf_by_suggestion(self, name: str, code: str) -> Optional[Dict[str, object]]:
+        clean_name = self._clean(name)
+        clean_code = self._clean(code)
+        if clean_code:
+            for node in self.sg_code_to_nodes.get(clean_code, []):
+                if bool(node.get("is_leaf")):
+                    return node
+        if clean_name:
+            for node in self.sg_name_to_nodes.get(self._normalize_name(clean_name), []):
+                if bool(node.get("is_leaf")):
+                    return node
+        return None
+
+    def _normalize_llm_suggestion(self, result: DiagnosisResult) -> None:
+        leaf = self._find_leaf_by_suggestion(
+            result.suggested_industry_name,
+            result.suggested_industry_code,
+        )
+        if leaf:
+            result.suggested_industry_name = str(leaf.get("name", ""))
+            result.suggested_industry_code = str(leaf.get("code", ""))
+            return
+
+        if result.suggested_industry_name or result.suggested_industry_code:
+            result.diagnosis_explanation = (
+                f"{result.diagnosis_explanation}；LLM返回的建议行业不在国网末级行业字典中，"
+                "已清空建议行业，需人工复核"
+            )
+            result.suggested_industry_name = ""
+            result.suggested_industry_code = ""
 
     @staticmethod
     def _node_summary(node: Optional[Dict[str, object]]) -> Dict[str, object]:
@@ -254,14 +390,15 @@ class IndustryMatcher:
         reason: str,
     ) -> DiagnosisResult:
         current_name = str(current_node.get("name", "")) if current_node else ""
-        gb_small_name, gb_small_code = self._gb_small_suggestion(tianyancha_candidates)
+        leaf_suggestions = self._state_grid_leaf_suggestions(tianyancha_candidates)
         context = {
             "expected_status": expected_status,
             "scenario": scenario,
             "reason": reason,
             "state_grid_current": self._node_summary(current_node),
             "tianyancha_gb_candidates": tianyancha_candidates,
-            "gb_small_suggestion": {"name": gb_small_name, "code": gb_small_code},
+            "state_grid_leaf_candidates": leaf_suggestions,
+            "recommendation_requirement": "suggested_industry_name/suggested_industry_code 必须是国网最末级行业；优先从 state_grid_leaf_candidates 中选择。不能返回国标小类名称或国标代码。",
         }
         logger.info(
             "[IndustryMatcher] 触发 LLM: company=%s, scenario=%s, expected_status=%s, reason=%s",
@@ -277,10 +414,7 @@ class IndustryMatcher:
             result.diagnosis_status = expected_status
         if not result.diagnosis_scenario:
             result.diagnosis_scenario = scenario
-        if not result.suggested_industry_name and gb_small_name:
-            result.suggested_industry_name = gb_small_name
-        if not result.suggested_industry_code and gb_small_code:
-            result.suggested_industry_code = gb_small_code
+        self._normalize_llm_suggestion(result)
         return result
 
     def _exact_match_gb(self, names: List[str], tianyancha_candidates: List[Dict[str, str]]) -> Optional[Dict[str, str]]:

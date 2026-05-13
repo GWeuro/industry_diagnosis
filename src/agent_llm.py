@@ -58,13 +58,14 @@ def _build_prompts(
 ) -> tuple[str, str]:
     system_prompt = """你是一个国家电网的高级电力客户行业分类专家。
 你的任务是：根据企业的【名称】、【经营范围】、国网营销档案行业、天眼查国标行业链，以及前置规则给出的业务场景，判断行业标签诊断结果。
+当需要纠偏或推荐新行业时，suggested_industry_name 和 suggested_industry_code 必须填写【国网最末级行业】的名称和代码，优先从规则上下文的 state_grid_leaf_candidates 中选择；不要返回国标小类名称或国标行业代码。
 诊断状态只能从以下四个值中选择：正确、疑似错误、无法匹配、需人工复核。
 请务必返回 JSON 格式数据。示例如下：
 {
     "match_confidence": 0.85,
-    "suggested_industry_name": "通用设备制造业",
-    "suggested_industry_code": "3500",
-    "diagnosis_explanation": "经营范围包含机械加工特征，推断为设备制造业。",
+    "suggested_industry_name": "其他未列明通用设备制造业",
+    "suggested_industry_code": "35B9",
+    "diagnosis_explanation": "经营范围包含机械加工特征，按国网最末级行业候选推荐设备制造相关末级标签。",
     "diagnosis_status": "疑似错误",
     "diagnosis_scenario": "场景2"
 }"""
