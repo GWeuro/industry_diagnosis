@@ -28,6 +28,7 @@ class DiagnosisExporter:
         "建议行业名称",
         "建议行业代码",
         "诊断说明",
+        "诊断场景",
         "诊断状态",
     ]
 
@@ -101,6 +102,8 @@ class DiagnosisExporter:
                 ci."suggested_industry_code",
                 ci."match_confidence",
                 ci."diagnosis_explanation",
+                ci."diagnosis_status",
+                ci."diagnosis_scenario",
                 cu."当前行业名称",
                 cu."当前行业代码"
             FROM {table_company} ci
@@ -134,7 +137,12 @@ class DiagnosisExporter:
         suggested_code = self._clean(row.get("suggested_industry_code"))
         explanation = self._clean(row.get("diagnosis_explanation"))
         confidence = self._to_float(row.get("match_confidence"))
-        status = self._classify_status(current_name, current_code, suggested_name, suggested_code, confidence)
+        explicit_status = self._clean(row.get("diagnosis_status"))
+        status = (
+            explicit_status
+            if explicit_status in self.STATUS_ORDER
+            else self._classify_status(current_name, current_code, suggested_name, suggested_code, confidence)
+        )
 
         return {
             "企业名称": company_name,
@@ -148,6 +156,7 @@ class DiagnosisExporter:
             "建议行业名称": suggested_name,
             "建议行业代码": suggested_code,
             "诊断说明": explanation,
+            "诊断场景": self._clean(row.get("diagnosis_scenario")),
             "诊断状态": status,
         }
 

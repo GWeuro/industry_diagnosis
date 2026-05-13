@@ -132,6 +132,8 @@ class DatabaseManager:
                     "suggested_industry_code" TEXT,
                     "match_confidence" REAL,
                     "diagnosis_explanation" TEXT,
+                    "diagnosis_status" TEXT,
+                    "diagnosis_scenario" TEXT,
                     
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -149,11 +151,13 @@ class DatabaseManager:
             "suggested_industry_name": "TEXT",
             "suggested_industry_code": "TEXT",
             "match_confidence": "REAL",
-            "diagnosis_explanation": "TEXT"
+            "diagnosis_explanation": "TEXT",
+            "diagnosis_status": "TEXT",
+            "diagnosis_scenario": "TEXT"
         }
         for col_name, col_type in new_columns.items():
             try:
-                self.cursor.execute(f'ALTER TABLE {table_name} ADD COLUMN "{col_name}" {col_type}')
+                self.cursor.execute(f'ALTER TABLE {table_name} ADD COLUMN IF NOT EXISTS "{col_name}" {col_type}')
                 self.conn.commit()
             except Exception as e:
                 self.conn.rollback()  # 如果列已存在会报错回滚，属正常现象，忽略即可
@@ -455,6 +459,9 @@ class DatabaseManager:
                    OR ci."suggested_industry_name" IN ('nan', 'None', 'NaN', 'null', 'NULL')
                    OR ci."match_confidence" IS NULL
                    OR ci."match_confidence" = 0.0
+                   OR ci."match_confidence" = -0.5
+                   OR ci."diagnosis_scenario" = '临时Mock'
+                   OR ci."diagnosis_explanation" LIKE '[临时Mock-LLM超时]%%'
                 ORDER BY ci.id ASC
                 LIMIT %s
             """
@@ -466,18 +473,53 @@ class DatabaseManager:
             self.conn.rollback()
             return []
 
+    def reset_all_diagnosis_results(self, table_name):
+        """清空全部诊断结果字段，使所有企业重新进入诊断队列。"""
+        try:
+            self.create_company_info_table(table_name)
+            self.cursor.execute(f"""
+                UPDATE {table_name}
+                SET
+                    "suggested_industry_name" = NULL,
+                    "suggested_industry_code" = NULL,
+                    "match_confidence" = NULL,
+                    "diagnosis_explanation" = NULL,
+                    "diagnosis_status" = NULL,
+                    "diagnosis_scenario" = NULL,
+                    updated_at = CURRENT_TIMESTAMP
+            """)
+            affected_rows = self.cursor.rowcount
+            self.conn.commit()
+            logger.info("✓ 已清空 %s 条企业诊断结果，等待按最新规则重跑", affected_rows)
+            return affected_rows
+        except Exception as e:
+            logger.error(f"清空诊断结果失败: {e}")
+            self.conn.rollback()
+            raise
+
     def update_single_diagnosis(self, table_name, record_id, result_obj=None, is_empty=False):
         """单条诊断结果实时落库"""
         try:
             if is_empty or not result_obj:
                 # 【防死循环机制】：彻底无法诊断的数据，置信度设为 -1.0 标记为废弃，避免下次再被抓取
-                sql = f'UPDATE {table_name} SET "diagnosis_explanation"=%s, "match_confidence"=-1.0, "suggested_industry_name"=%s WHERE id=%s'
-                self.cursor.execute(sql, ("数据缺失或大模型宕机，无法诊断", "需人工复核", record_id))
+                sql = f'''
+                    UPDATE {table_name}
+                    SET "diagnosis_explanation"=%s,
+                        "match_confidence"=-1.0,
+                        "suggested_industry_name"=%s,
+                        "diagnosis_status"=%s,
+                        "diagnosis_scenario"=%s
+                    WHERE id=%s
+                '''
+                self.cursor.execute(sql, ("数据缺失或大模型宕机，无法诊断", "需人工复核", "需人工复核", "场景9", record_id))
             else:
                 s_name = result_obj.suggested_industry_name if result_obj.suggested_industry_name else "需人工复核"
                 conf = result_obj.match_confidence
                 # 如果LLM碰巧返回0.0，微调为0.01，避开待处理数据的 0.0 阈值
-                if conf == 0.0: conf = 0.01
+                status = getattr(result_obj, "diagnosis_status", "") or ""
+                scenario = getattr(result_obj, "diagnosis_scenario", "") or ""
+                if conf == 0.0:
+                    conf = 0.01
 
                 sql = f'''
                     UPDATE {table_name}
@@ -485,6 +527,8 @@ class DatabaseManager:
                         "suggested_industry_code" = %s,
                         "match_confidence" = %s,
                         "diagnosis_explanation" = %s,
+                        "diagnosis_status" = %s,
+                        "diagnosis_scenario" = %s,
                         updated_at = CURRENT_TIMESTAMP
                     WHERE id = %s
                 '''
@@ -493,6 +537,8 @@ class DatabaseManager:
                     result_obj.suggested_industry_code,
                     conf,
                     result_obj.diagnosis_explanation,
+                    status,
+                    scenario,
                     record_id
                 ))
             self.conn.commit()
