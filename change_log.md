@@ -205,3 +205,65 @@
   6. 远端 `origin/develop` 是否已同步该提交：待确认；需要提供 `git push origin develop` 的成功输出或 `git log origin/develop --oneline -n 1` 的证明材料。
 - 是否已同步主规格：待确认。
 - 是否已同步验收：待确认。
+
+## CHG-015
+- 变更标题：补充行业标签 Excel 诊断报告导出功能，并新增独立报告生成入口。
+- 日期：2026-04-15。
+- 状态：已完成，待验收。
+- 变更前：项目已具备行业诊断结果落库字段和诊断流水线，但缺少 `00_raw/国网行业标签诊断功能 - 全流程设计方案 - outline.docx` 中“五、Excel 诊断报告设计”对应的报告导出代码；`main.py` 菜单中也没有“仅生成 Excel 诊断报告”的独立入口。
+- 变更后：
+  1. 新增 `03_code/app/src/diagnosis_exporter.py`，用于生成行业标签 Excel 诊断报告。
+  2. 将报告输出目录配置从 `reports` 调整为 `data/reports`。
+  3. 在 `main.py` 中新增菜单项 `6. 仅生成 Excel 诊断报告`，并保持模式 `5` 不自动导出 Excel 诊断报告。
+  4. 在 `src/__init__.py` 中导出 `DiagnosisExporter`。
+  5. 新增 `03_code/tests/test_diagnosis_exporter.py`，覆盖报告 Sheet、汇总计数和疑似错误排序的最小验证。
+- 变更原因：用户明确指出当前主要缺失“五、Excel 诊断报告”，并确认报告路径应为 `data/reports`，同时要求新增单独的“仅生成 Excel 诊断报告”菜单项，不放入模式 `5` 的诊断流水线。
+- 影响范围：
+  1. `03_code/app/src/diagnosis_exporter.py`
+  2. `03_code/app/config/database.py`
+  3. `03_code/app/main.py`
+  4. `03_code/app/src/__init__.py`
+  5. `03_code/tests/test_diagnosis_exporter.py`
+- 验收标准：
+  1. 前提条件：检查对象为本次变更后的本地工作区文件。
+  2. `03_code/app/config/database.py` 中必须可观察到 `REPORT_DIR = "data/reports"`。
+  3. `03_code/app/main.py` 的运行菜单中必须可观察到 `6. 仅生成 Excel 诊断报告`。
+  4. `03_code/app/main.py` 中模式 `5` 的处理流程不得直接调用 `DiagnosisExporter().export_from_db(...)`；模式 `6` 必须调用 `DiagnosisExporter().export_from_db(...)`。
+  5. `03_code/app/src/diagnosis_exporter.py` 必须可观察到生成文件名格式 `行业标签诊断报告_YYYYMMDD_HHMMSS.xlsx` 对应的代码。
+  6. `03_code/app/src/diagnosis_exporter.py` 必须可观察到三个 Sheet 名称：`诊断汇总`、`疑似错误明细`、`全量诊断结果`。
+  7. `03_code/app/src/diagnosis_exporter.py` 必须可观察到 `疑似错误` 排序优先于 `需人工复核`、`无法匹配`、`正确` 的状态顺序配置。
+  8. `03_code/app/src/diagnosis_exporter.py` 必须可观察到疑似错误行使用填充色标注的逻辑。
+  9. `03_code/tests/test_diagnosis_exporter.py` 必须可观察到测试断言生成的工作簿 Sheet 名称为 `["诊断汇总", "疑似错误明细", "全量诊断结果"]`。
+  10. `03_code/tests/test_diagnosis_exporter.py` 必须可观察到测试断言汇总数量为总数 `4`、正确 `1`、疑似错误 `1`、无法匹配 `1`、需人工复核 `1`。
+  11. 定向测试 `python -m unittest 03_code/tests/test_diagnosis_exporter.py` 已在本次对话中执行通过；如需复验，需要提供该命令输出 `OK` 的证明材料。
+  12. 回归测试 `python -m unittest 03_code/tests/test_industry_matcher.py` 已在本次对话中执行通过；如需复验，需要提供该命令输出 `OK` 的证明材料。
+  13. 语法检查 `python -m py_compile 03_code/app/src/diagnosis_exporter.py 03_code/app/main.py` 已在本次对话中执行通过；如需复验，需要提供命令无错误退出的证明材料。
+  14. 在真实 PostgreSQL 数据库数据上通过菜单 `6` 生成 `data/reports/行业标签诊断报告_*.xlsx`：待确认；需要提供运行 `python main.py` 并选择 `6` 后的终端输出，以及 `data/reports` 下生成文件的证明材料。
+  15. 生成报告内容与真实业务数据的一致性：待确认；需要提供样例数据库记录与导出的 Excel 对应行进行核对的证明材料。
+- 是否已同步主规格：待确认。
+- 是否已同步验收：待确认。
+
+## CHG-016
+- 变更标题：修正 LLM 纠偏结果必须推荐国网最末级行业。
+- 日期：2026-05-13。
+- 状态：已完成，待验收。
+- 变更前：场景2等 LLM 纠偏流程会向模型传入国标小类建议，并在模型未返回建议时回填国标小类名称和代码。
+- 变更后：
+  1. LLM 上下文改为提供国网最末级行业候选。
+  2. LLM 提示词明确要求建议行业名称和代码必须为国网最末级行业。
+  3. LLM 返回建议后校验是否存在于国网最末级行业字典，非末级建议会被清空并进入复核说明。
+- 变更原因：用户确认流程图中场景2要求依据企业经营范围与国标小类进行纠偏，但最终输出应为新的国网末级行业建议代码。
+- 影响范围：
+  1. `03_code/app/src/industry_matcher.py`
+  2. `03_code/app/src/agent_llm.py`
+- 验收标准：
+  1. 前提条件：检查对象为提交 `f2764ad` 后的 `03_code/app` 工作区。
+  2. `03_code/app/src/industry_matcher.py` 中不得再向 LLM 上下文传入 `gb_small_suggestion`。
+  3. `03_code/app/src/industry_matcher.py` 中必须可观察到 `state_grid_leaf_candidates` 被传入 LLM 上下文。
+  4. `03_code/app/src/industry_matcher.py` 中必须可观察到 LLM 建议结果会通过国网末级行业字典校验。
+  5. `03_code/app/src/agent_llm.py` 中必须可观察到提示词要求 `suggested_industry_name` 和 `suggested_industry_code` 为国网最末级行业。
+  6. 定向测试 `python -m unittest tests/test_industry_matcher.py` 已在 `industry_diagnosis` conda 环境中执行通过；如需复验，需要提供该命令输出 `OK` 的证明材料。
+  7. 语法检查 `python -m compileall src` 已在 `industry_diagnosis` conda 环境中执行通过；如需复验，需要提供命令无错误退出的证明材料。
+  8. 真实数据库重跑后疑似错误记录的建议代码均为国网末级行业代码：待确认；需要提供重跑输出和抽样记录证明材料。
+- 是否已同步主规格：待确认。
+- 是否已同步验收：待确认。

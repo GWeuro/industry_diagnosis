@@ -54,7 +54,13 @@ def main():
         print(" 6. 全量重跑行业诊断 (清空旧诊断结果 -> 按最新规则重跑)")
         print(" 7. 继续未完成行业诊断 (断点续传，不清空旧结果)")
         print(" 8. 仅生成 Excel 诊断报告")
-        mode = input("\n输入选项(1/2/3/4/5/6/7/8): ").strip()
+        print(" 9. 自动转换导入文件格式 (任意格式 -> 标准 CSV)")
+        
+        if len(sys.argv) > 1:
+            mode = sys.argv[1].strip()
+            print(f"\n✓ 已从菜单接收选项: {mode}")
+        else:
+            mode = input("\n输入选项(1/2/3/4/5/6/7/8/9): ").strip()
 
         run_api = False      # 是否进入 API 处理环节
         api_use_list = False # True=直接用内存列表调API；False=读取 export 文件调API
@@ -70,27 +76,45 @@ def main():
             # 获取当前 main.py 所在的绝对路径的父目录
             BASE_DIR = Path(__file__).resolve().parent
             # 拼接出绝对可靠的默认文件路径
-            default_path = BASE_DIR / "data" / "import_data.xlsx"
-            default_path.parent.mkdir(parents=True, exist_ok=True)
-
-            if default_path.exists():
-                print(f"✓ 自动读取默认文件: {default_path}")
-                excel_file = str(default_path)
+            data_dir = BASE_DIR / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            
+            default_filename = "import_data.csv"
+            print(f"\n📂 数据导入配置 (默认目录: {data_dir})")
+            
+            user_input = ""
+            if len(sys.argv) > 2:
+                user_input = sys.argv[2].strip()
+                print(f"✓ 已从参数接收导入文件名: {user_input}")
             else:
-                print(f"提示: 未找到默认文件 {default_path}")
-                excel_file = input("请输入源数据 Excel 的完整路径 (直接回车跳过导入步骤): ").strip()
+                try:
+                    user_input = input(f"请输入待导入的文件名 (默认: {default_filename}, 直接回车确认): ").strip()
+                except (EOFError, KeyboardInterrupt):
+                    print(f"\n[自动回退] 无法读取交互输入，使用默认文件: {default_filename}")
+                    user_input = ""
+            
+            filename = user_input if user_input else default_filename
+            # 如果输入的是绝对路径或带有路径分隔符，则直接使用；否则拼接默认目录
+            if os.path.isabs(filename) or "/" in filename or "\\" in filename:
+                data_file = Path(filename)
+            else:
+                data_file = data_dir / filename
 
-            if excel_file:
-                print("\n[1/3] 正在导入源数据到 PostgreSQL (自动去重)...")
-                stats = db.import_excel_to_db(excel_file, TABLE_COMMERCIAL_USERS)
-                if isinstance(stats, dict):
-                    print("\n📊 入库统计报告:")
-                    print(f"   - 读取总行数: {stats.get('total', 0)}")
-                    print(f"   - 去重后行数: {stats.get('unique', 0)}")
-                    print(f"   - 实际新插入: {stats.get('inserted', 0)}")
-                    print(f"   - 覆盖旧数据: {stats.get('updated', 0)}")
-                    if stats.get('error', 0) > 0:
-                        print(f"   - ❌ 错误跳过: {stats.get('error', 0)} (详情请查看 logs/)")
+            if data_file.exists():
+                print(f"✓ 准备读取文件: {data_file}")
+                if data_file:
+                    print("\n[1/3] 正在导入源数据到 PostgreSQL (自动去重)...")
+                    stats = db.import_data_to_db(str(data_file), TABLE_COMMERCIAL_USERS)
+                    if isinstance(stats, dict):
+                        print("\n📊 入库统计报告:")
+                        print(f"   - 读取总行数: {stats.get('total', 0)}")
+                        print(f"   - 去重后行数: {stats.get('unique', 0)}")
+                        print(f"   - 实际新插入: {stats.get('inserted', 0)}")
+                        print(f"   - 覆盖旧数据: {stats.get('updated', 0)}")
+                        if stats.get('error', 0) > 0:
+                            print(f"   - ❌ 错误跳过: {stats.get('error', 0)} (详情请查看 logs/)")
+            else:
+                print(f"❌ 未找到文件: {data_file}，将跳过导入步骤。")
 
             print("\n[2/3] 从数据库中提取纯企业名称...")
             enterprises = db.extract_enterprise_names(TABLE_COMMERCIAL_USERS, auto_mark=False)
@@ -231,11 +255,8 @@ def main():
             else:
                 print("提示: data/downloads/ 目录无新数据，直接跳过解析步骤。")
 
-            print("\n3. 启动智能体诊断流水线 (断点续传，一条一存)...")
-            processor.run_diagnosis_pipeline(db, TABLE_COMPANY_INFO)
-
             processor.cleanup_old_backups()
-            print("✓ 第三部分全部完成！")
+            print("✓ 第三部分完成！如需诊断，请单独选择模式 6 或 7。")
 
         # ---------------------------------------------------------
         # 第四部分：按最新规则全量重跑行业诊断
@@ -275,6 +296,39 @@ def main():
                 TABLE_COMMERCIAL_USERS,
             )
             print(f"✓ Excel 诊断报告已生成: {report_path}")
+
+        # ---------------------------------------------------------
+        # 第七部分：自动转换导入文件格式
+        # ---------------------------------------------------------
+        if mode == '9':
+            from src.data_transformer import DataTransformer
+            print_separator("第七部分: 自动转换导入文件格式")
+            
+            BASE_DIR = Path(__file__).resolve().parent
+            data_dir = BASE_DIR / "data"
+            data_dir.mkdir(parents=True, exist_ok=True)
+            
+            print(f"📂 请将需要转换的文件放在 {data_dir} 目录下")
+            user_input = input("请输入需要转换的文件名 (带后缀，如 custom_data.xlsx): ").strip()
+            
+            if user_input:
+                if os.path.isabs(user_input) or "/" in user_input or "\\" in user_input:
+                    input_file = Path(user_input)
+                else:
+                    input_file = data_dir / user_input
+                    
+                if input_file.exists():
+                    try:
+                        transformer = DataTransformer()
+                        output_file = transformer.transform_file(str(input_file))
+                        print(f"✓ 转换成功！新文件已保存至: {output_file}")
+                        print(f"提示: 现在您可以选择模式 1 或 2，并输入此新文件名进行导入。")
+                    except Exception as e:
+                        print(f"❌ 转换过程中发生错误: {e}")
+                else:
+                    print(f"❌ 未找到文件: {input_file}")
+            else:
+                print("❌ 未输入文件名，操作已取消。")
 
         if mode == '1' and run_api:
             print_separator("🎉 完整流水线执行完毕！")

@@ -1,0 +1,4 @@
+interface:
+  display_name: "导出诊断报告"
+  short_description: "导出最终表格诊断报告。"
+  default_prompt: "基于当前数据库结果导出行业诊断表格报告。"

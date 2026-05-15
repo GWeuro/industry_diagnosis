@@ -1,0 +1,4 @@
+interface:
+  display_name: "运行行业诊断总流程"
+  short_description: "选择正确的项目流程路径。"
+  default_prompt: "按正确的接口、手工、重跑或报告路径运行行业诊断流程。"

@@ -1,0 +1,4 @@
+interface:
+  display_name: "接口获取企业信息"
+  short_description: "用天眼查接口批次写入企业信息。"
+  default_prompt: "通过天眼查接口处理 data/export 批次，并写入企业信息。"

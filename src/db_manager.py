@@ -193,11 +193,20 @@ class DatabaseManager:
             self.conn.rollback()
             return False
 
-    def import_excel_to_db(self, excel_file, table_name):
+    def import_data_to_db(self, data_file, table_name):
         self.create_commercial_users_table(table_name)
 
-        logger.info(f"开始读取 Excel: {excel_file}")
-        df = pd.read_excel(excel_file, engine='openpyxl')
+        logger.info(f"开始读取文件: {data_file}")
+        
+        file_path = str(data_file)
+        if file_path.lower().endswith('.csv'):
+            try:
+                df = pd.read_csv(file_path, encoding='utf-8')
+            except UnicodeDecodeError:
+                df = pd.read_csv(file_path, encoding='gbk')
+        else:
+            df = pd.read_excel(file_path, engine='openpyxl')
+            
         total_rows = len(df)
 
         df.columns = [str(col).strip().replace('\n', '').replace('\r', '') for col in df.columns]

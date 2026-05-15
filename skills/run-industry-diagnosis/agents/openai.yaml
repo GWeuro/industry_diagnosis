@@ -1,0 +1,4 @@
+interface:
+  display_name: "运行行业诊断"
+  short_description: "选择安全续跑或全量重跑诊断。"
+  default_prompt: "运行或续跑行业诊断，并在清空旧诊断结果的全量重跑前提示风险。"

@@ -1,0 +1,4 @@
+interface:
+  display_name: "手工获取企业信息"
+  short_description: "用天眼查手工报告写入企业信息。"
+  default_prompt: "指导天眼查手工上传下载，然后解析报告并继续诊断。"

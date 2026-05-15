@@ -1,0 +1,4 @@
+interface:
+  display_name: "准备导入数据"
+  short_description: "把源文件转换为项目标准导入文件。"
+  default_prompt: "把非标准导入文件转换成行业诊断项目的标准逗号分隔文件。"

@@ -1,0 +1,4 @@
+interface:
+  display_name: "导入并导出企业批次"
+  short_description: "导入标准文件并生成上传批次。"
+  default_prompt: "导入标准企业数据、去重，并生成天眼查上传批次。"
