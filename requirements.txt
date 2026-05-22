@@ -21,5 +21,10 @@ openai
 # Google Gemini 官方 SDK (用于驱动云端大模型极速跑批)
 google-generativeai
 
-# 增强型底层网络请求库及 SOCKS 代理支持 (解决本地服务被系统代理拦截崩溃的核心依赖)
+# 增强型底层网络请求库及 SOCKS 代理支持 (解决本地服务被系统代理拦截核心依赖)
 httpx[socks]
+
+# ==========================================
+# 【新增】公共能力依赖
+# ==========================================
+-e /home/gawain/projects/data_value_common/03_code/app[enterprise]

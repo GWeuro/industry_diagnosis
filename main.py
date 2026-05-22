@@ -8,16 +8,29 @@ from pathlib import Path
 # ==========================================================
 # 【终极路径修复】强制将当前工作目录切换到 main.py 所在的 app 目录
 # 这样项目中所有的 "data/export", "data/downloads" 等相对路径就绝对不会跑偏了
+#!/usr/bin/env python3
+#!/usr/bin/env python3
+import sys
+import time
+import os  # <-- 确保导入了 os
+from pathlib import Path
+
+# ==========================================================
+# 【终极路径修复】强制将当前工作目录切换到 main.py 所在的 app 目录
+# 这样项目中所有的 "data/export", "data/downloads" 等相对路径就绝对不会跑偏了
 BASE_DIR = Path(__file__).resolve().parent
 os.chdir(BASE_DIR)
 # ==========================================================
 
 from config.database import *
 from src.db_manager import DatabaseManager
-from src.data_exporter import DataExporter
 from src.diagnosis_exporter import DiagnosisExporter
-from src.tianyancha_processor import TianyanchaProcessor
-from src.api_client import TianyanchaAPIClient
+from src.diagnosis_pipeline import DiagnosisPipeline
+from data_value_common.scenarios.enterprise.tianyancha import (
+    TianyanchaAPIClient,
+    TianyanchaBatchExporter,
+    TianyanchaReportProcessor,
+)
 from utils.logger import setup_logger
 
 
@@ -147,7 +160,12 @@ def main():
                         api_use_list = True
                     else:
                         print("\n[3/3] 正在打包成上传专用 Excel...")
-                        file_paths = DataExporter().export_to_excel_batches(enterprises)
+                        exporter = TianyanchaBatchExporter(
+                            output_dir="data/export",
+                            backup_dir="data/backup/exported",
+                            batch_size=BATCH_SIZE,
+                        )
+                        file_paths = exporter.export(enterprises, archive_old=True)
                         if file_paths:
                             db.mark_enterprises_as_exported(TABLE_COMMERCIAL_USERS, enterprises)
                             print(f"✓ 第一部分完成！共生成 {len(file_paths)} 个文件，保存在 'data/export' 目录。")
@@ -162,7 +180,12 @@ def main():
                 if mode == '1':
                     # 模式1 + 高于阈值：先生成文件，再询问是否调用 API
                     print("\n[3/3] 正在打包成上传专用 Excel...")
-                    file_paths = DataExporter().export_to_excel_batches(enterprises)
+                    exporter = TianyanchaBatchExporter(
+                        output_dir="data/export",
+                        backup_dir="data/backup/exported",
+                        batch_size=BATCH_SIZE,
+                    )
+                    file_paths = exporter.export(enterprises, archive_old=True)
                     if file_paths:
                         print(f"✓ 共生成 {len(file_paths)} 个文件，保存在 'data/export' 目录。")
                         ans = ask_yes_no(
@@ -184,7 +207,12 @@ def main():
                 elif mode == '2':
                     # 模式2 + 高于阈值：静默直接生成文件，不询问
                     print(f"\n[3/3] 企业数量 ({num_extracted}) 高于阈值 ({API_AUTO_THRESHOLD})，直接打包导出...")
-                    file_paths = DataExporter().export_to_excel_batches(enterprises)
+                    exporter = TianyanchaBatchExporter(
+                        output_dir="data/export",
+                        backup_dir="data/backup/exported",
+                        batch_size=BATCH_SIZE,
+                    )
+                    file_paths = exporter.export(enterprises, archive_old=True)
                     if file_paths:
                         db.mark_enterprises_as_exported(TABLE_COMMERCIAL_USERS, enterprises)
                         print(f"✓ 第一部分完成！共生成 {len(file_paths)} 个文件，保存在 'data/export' 目录。")
@@ -240,10 +268,14 @@ def main():
         # ---------------------------------------------------------
         if mode == '5':
             print_separator("第三部分: 报告解析与数据入库")
-            processor = TianyanchaProcessor(retention_days=BACKUP_RETENTION_DAYS)
+            report_processor = TianyanchaReportProcessor(
+                download_dir="data/downloads",
+                backup_dir="data/backup/processed",
+                retention_days=BACKUP_RETENTION_DAYS,
+            )
 
             print("1. 正在扫描 data/downloads/ 目录下的文件进行基础解析...")
-            df = processor.process_all_files()
+            df = report_processor.process_all_files()
 
             if not df.empty:
                 print(f"\n2. 共解析出 {len(df)} 条原始企业信息，准备进行极速 Upsert 入库...")
@@ -255,7 +287,7 @@ def main():
             else:
                 print("提示: data/downloads/ 目录无新数据，直接跳过解析步骤。")
 
-            processor.cleanup_old_backups()
+            report_processor.cleanup_old_backups()
             print("✓ 第三部分完成！如需诊断，请单独选择模式 6 或 7。")
 
         # ---------------------------------------------------------
@@ -269,8 +301,8 @@ def main():
             if ans == 'y':
                 reset_count = db.reset_all_diagnosis_results(TABLE_COMPANY_INFO)
                 print(f"✓ 已清空 {reset_count} 条企业诊断结果，开始按最新规则重跑...")
-                processor = TianyanchaProcessor(retention_days=BACKUP_RETENTION_DAYS)
-                processor.run_diagnosis_pipeline(db, TABLE_COMPANY_INFO)
+                pipeline = DiagnosisPipeline()
+                pipeline.run(db, TABLE_COMPANY_INFO)
                 print("✓ 全量行业诊断重跑完成！")
             else:
                 print("已取消全量重跑。")
@@ -281,8 +313,8 @@ def main():
         if mode == '7':
             print_separator("第五部分: 继续未完成行业诊断")
             print("本模式不会清空任何旧结果，只会继续处理尚未完成诊断的企业。")
-            processor = TianyanchaProcessor(retention_days=BACKUP_RETENTION_DAYS)
-            processor.run_diagnosis_pipeline(db, TABLE_COMPANY_INFO)
+            pipeline = DiagnosisPipeline()
+            pipeline.run(db, TABLE_COMPANY_INFO)
             print("✓ 未完成行业诊断续跑完成！")
 
         # ---------------------------------------------------------
