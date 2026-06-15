@@ -1,18 +1,7 @@
 #!/usr/bin/env python3
-#!/usr/bin/env python3
 import sys
 import time
-import os  # <-- 确保导入了 os
-from pathlib import Path
-
-# ==========================================================
-# 【终极路径修复】强制将当前工作目录切换到 main.py 所在的 app 目录
-# 这样项目中所有的 "data/export", "data/downloads" 等相对路径就绝对不会跑偏了
-#!/usr/bin/env python3
-#!/usr/bin/env python3
-import sys
-import time
-import os  # <-- 确保导入了 os
+import os
 from pathlib import Path
 
 # ==========================================================
@@ -22,7 +11,11 @@ BASE_DIR = Path(__file__).resolve().parent
 os.chdir(BASE_DIR)
 # ==========================================================
 
-from config.database import *
+from config.database import (
+    DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME,
+    TABLE_COMMERCIAL_USERS, TABLE_COMPANY_INFO,
+    BATCH_SIZE, BACKUP_RETENTION_DAYS, API_AUTO_THRESHOLD,
+)
 from src.db_manager import DatabaseManager
 from src.diagnosis_exporter import DiagnosisExporter
 from src.diagnosis_pipeline import DiagnosisPipeline

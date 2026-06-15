@@ -8,6 +8,14 @@ from dotenv import load_dotenv
 # 加载 .env 文件（如果在项目根目录存在的话）
 load_dotenv()
 
+__all__ = [
+    'DB_HOST', 'DB_PORT', 'DB_USER', 'DB_PASSWORD', 'DB_NAME',
+    'DATABASE_URL',
+    'TABLE_COMMERCIAL_USERS', 'TABLE_COMPANY_INFO',
+    'BATCH_SIZE', 'BACKUP_RETENTION_DAYS', 'API_AUTO_THRESHOLD',
+    'FUZZY_THRESHOLD', 'REPORT_DIR',
+]
+
 # PostgreSQL 数据库配置 (优先取环境变量，取不到则用默认值)
 DB_HOST = os.getenv("DB_HOST", "172.31.179.228")
 DB_PORT = int(os.getenv("DB_PORT", "5432"))
@@ -36,11 +44,5 @@ API_AUTO_THRESHOLD = 100
 
 # 行业诊断配置
 FUZZY_THRESHOLD = 85        # 字符串相似度阈值：>=此值直接判定为"正确"
-LLM_TIMEOUT     = 30        # LLM 单次调用超时（秒）
-# LLM_URL      = "http://localhost:11434"
-# LLM_MODEL    = "qwen3.5:9b"
 
-# Excel 文件路径（相对于项目根目录）
-GB_EXCEL_PATH   = "data/国民经济行业分类表.xlsx"
-SG_EXCEL_PATH   = "data/行业分类及行业代码.xlsx"
-REPORT_DIR      = "data/reports"
+REPORT_DIR = "data/reports"

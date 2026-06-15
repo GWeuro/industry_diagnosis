@@ -16,23 +16,17 @@ class DiagnosisPipeline:
         """全新设计的断点续传/实时落库诊断流水线"""
         logger.info("🚀 启动行业标签三层智能诊断引擎 (断点续传/实时落库模式)...")
 
-        # 【新增】：打印大盘透明度面板，揪出潜伏的脏数据
+        # 按实际诊断队列口径统计，避免把缺失/无效证照号的数据计入进度条。
         try:
-            res_total = db.execute_query(f"SELECT COUNT(*) as count FROM {table_name}", fetch="one")
-            total_count = res_total['count'] if res_total else 0
-            
-            res_pending = db.execute_query(f"""
-                SELECT COUNT(*) as count FROM {table_name}
-                WHERE "suggested_industry_name" IS NULL 
-                   OR TRIM("suggested_industry_name") = ''
-                   OR "suggested_industry_name" IN ('nan', 'None', 'NaN', 'null', 'NULL')
-                   OR "match_confidence" IS NULL
-                   OR "match_confidence" = 0.0
-            """, fetch="one")
-            pending_count = res_pending['count'] if res_pending else 0
-            
+            counts = db.get_diagnosis_progress_counts(table_name)
+            total_count = counts.get("total_count", 0)
+            scoped_total_count = counts.get("scoped_total_count", 0)
+            pending_count = counts.get("pending_count", 0)
+
             logger.info(
-                f"📊 数据库当前总企业数: {total_count} 家 | 待诊断(含历史脏数据重刷): {pending_count} 家 | 已有效完成: {total_count - pending_count} 家")
+                f"📊 数据库当前总企业数: {total_count} 家 | 实际诊断范围: {scoped_total_count} 家 | "
+                f"待诊断(含历史脏数据重刷): {pending_count} 家 | 已有效完成: {scoped_total_count - pending_count} 家"
+            )
         except Exception as e:
             logger.warning(f"获取诊断进度数据失败: {e}")
             total_count = 0

@@ -267,3 +267,141 @@
   8. 真实数据库重跑后疑似错误记录的建议代码均为国网末级行业代码：待确认；需要提供重跑输出和抽样记录证明材料。
 - 是否已同步主规格：待确认。
 - 是否已同步验收：待确认。
+
+## CHG-017
+- 变更标题：补充行业诊断全流程 skills 拆分设计。
+- 日期：2026-05-13。
+- 状态：已完成，待验收。
+- 变更前：项目菜单已有 `2/3/4/5/6/7/8/9` 等流程入口，但缺少面向 Codex skills 的流程边界、路径选择和验收口径说明。
+- 变更后：
+  1. 明确标准流程按 API 路径、手工路径、全量重跑路径和断点续跑路径选择执行。
+  2. 明确 `3/5` 为手工企业信息获取路径，`4` 为 API 企业信息获取路径，二者不作为固定连续步骤。
+  3. 明确建议拆分为导入准备、导入导出、API 获取、手工获取、行业诊断、报告导出和总控流程七类 skills。
+  4. 明确后续代码结构优化分阶段进行，第一阶段不改变现有运行入口。
+- 变更原因：用户要求将项目全流程拆成多个 skill，并确认需要在现有流程边界基础上优化执行路径。
+- 影响范围：Codex skills 拆分设计、菜单流程理解和后续执行路径选择。
+- 验收标准：
+  1. 前提条件：检查对象为提交 `2ea2c41` 后的设计文档。
+  2. 设计文档必须可观察到 API 路径为 `9 -> 2 -> 4 -> 7 -> 8`。
+  3. 设计文档必须可观察到手工路径为 `9 -> 2 -> 3 -> 5 -> 8`。
+  4. 设计文档必须明确 `9` 仅在原始导入文件不是标准 CSV 时需要执行。
+  5. 设计文档必须明确模式 `6` 会清空旧诊断结果字段，并要求用户确认。
+  6. 设计文档必须明确模式 `7` 不清空旧诊断结果。
+  7. 设计文档必须列出七类建议 skills 及其前置条件、主要命令、交付物和验证方式。
+  8. 设计文档必须明确现有命令 `python main.py 2/3/4/5/6/7/8/9` 和 `menu.sh` 仍可使用。
+  9. 设计文档内容自检未发现 `TBD`、`TODO`、`待确认` 或 `待定` 占位符；如需复验，需要提供对应检索命令无结果的证明材料。
+- 是否已同步主规格：待确认。
+- 是否已同步验收：待确认。
+
+## CHG-018
+- 变更标题：补充标准导入文件转换入口并增强 LLM 诊断容错。
+- 日期：2026-05-15。
+- 状态：已完成，待验收。
+- 变更前：导入流程默认读取固定 Excel 文件，缺少将非标准表格转换为标准 CSV 的菜单入口；LLM 诊断对截断 JSON、模型重载、通道异常、上下文超限等本地模型异常缺少统一重试和临时兜底。
+- 变更后：
+  1. 新增非标准导入文件转换为标准 CSV 的能力，并在菜单中提供独立模式 `9`。
+  2. 导入流程支持从命令行或交互输入指定 CSV/Excel 文件，并统一读取标准 CSV 或 Excel。
+  3. 手工下载报告解析流程不再自动启动行业诊断，诊断改由模式 `6` 或 `7` 独立执行。
+  4. LLM 提示词增加 `/no_think`、紧凑 JSON、候选约束和说明长度约束。
+  5. LLM 调用增加输出 token 上限配置、截断 JSON 解析兼容、非合法 JSON 重试、临时模型异常重试和上下文超限临时 Mock 兜底。
+  6. 补充行业诊断执行、导入准备、企业信息获取和报告导出的 Codex skills 操作说明。
+- 变更原因：当前流程需要支持任意格式源文件先标准化后导入，并提高本地 LLM 诊断在模型不稳定或输出异常时的可恢复性。
+- 影响范围：导入准备流程、主菜单流程、数据库导入读取逻辑、LLM 诊断调用逻辑、Codex skills 操作说明。
+- 验收标准：
+  1. 前提条件：检查对象为提交 `fea4949` 后的 `03_code/app` 工作区。
+  2. `python main.py` 菜单中必须可观察到 `9. 自动转换导入文件格式`。
+  3. `python main.py 9` 在输入文件存在且字段可识别时，应生成 `transformed_<源文件名>.csv`；如需复验，需要提供终端输出和生成文件证明材料。
+  4. `python main.py 2 <文件名>` 必须支持读取 `data/` 下指定 CSV 或 Excel 文件。
+  5. 模式 `5` 完成手工下载报告解析后不得自动运行行业诊断。
+  6. LLM 调用必须可观察到 `LLM_MAX_TOKENS` 配置会传入 `max_tokens`。
+  7. LLM 对模型重载、通道异常、元数据解析失败、非合法 JSON 和上下文超限必须有重试或临时 Mock 兜底路径。
+  8. 定向测试 `python -m unittest tests/test_agent_llm_local.py tests/test_data_transformer.py` 已在本次对话中执行通过；如需复验，需要提供该命令输出 `OK` 的证明材料。
+  9. 语法检查 `python -m compileall src` 已在本次对话中执行通过；如需复验，需要提供命令无错误退出的证明材料。
+  10. 使用真实业务文件转换、导入并生成上传批次：待确认；需要提供运行 `python main.py 9` 和 `python main.py 2 <转换后文件>` 的终端输出及 `data/export` 生成文件证明材料。
+  11. 真实 LLM 后端在异常场景下是否按预期续跑：待确认；需要提供对应日志或抽样诊断记录证明材料。
+- 是否已同步主规格：待确认。
+- 是否已同步验收：待确认。
+
+## CHG-019
+- 变更标题：增强数据库连接韧性与自动重连机制。
+- 日期：2026-05-15。
+- 状态：已完成，待验收。
+- 变更前：`DatabaseManager` 缺少自动重连逻辑，在执行长时间行业诊断任务时，若 SSL 连接因超时或网络波动断开（`SSL connection has been closed unexpectedly`），会导致流水线直接崩溃。且 `rollback()` 在连接已关闭时会抛出二次异常 `InterfaceError`。
+- 变更后：
+  1. 在 `03_code/app/src/db_manager.py` 中新增 `with_reconnect` 装饰器，在执行 DB 方法前自动检查连接，并在发生 `OperationalError` 或 `InterfaceError` 时尝试重连并重试一次。
+  2. 新增 `ensure_connection()` 方法，通过 `SELECT 1` 心跳检测及 `closed` 状态判断连接可用性，支持强制重连。
+  3. 新增 `_safe_rollback()` 方法，防止回滚时因连接已断开而崩溃。
+  4. 新增 `execute_query()` 通用查询方法，支持自动重连并统一返回字典列表/单字典。
+  5. 对 `DatabaseManager` 中所有对外 DB 方法应用 `@with_reconnect` 装饰器，并将所有 `rollback()` 替换为 `_safe_rollback()`。
+  6. 重构 `src/diagnosis_exporter.py` 和 `src/tianyancha_processor.py`，消除直接访问 `db.cursor` 的行为，改用 `db.execute_query()`。
+- 变更原因：解决流水线因数据库连接意外关闭导致的崩溃问题，提高长时间运行任务的健壮性。
+- 影响范围：数据库管理模块、行业诊断处理器、诊断报告导出模块、主流水线稳定性。
+- 验收标准：
+  1. 前提条件：检查对象为本次变更后的 `03_code/app` 工作区。
+  2. `03_code/app/src/db_manager.py` 必须可观察到 `with_reconnect` 装饰器定义。
+  3. `03_code/app/src/db_manager.py` 中 `update_single_diagnosis`、`get_pending_diagnosis_companies` 等核心方法必须已应用 `@with_reconnect`。
+  4. `03_code/app/src/db_manager.py` 必须可观察到 `execute_query` 方法实现。
+  5. `03_code/app/src/diagnosis_exporter.py` 和 `03_code/app/src/tianyancha_processor.py` 必须不再包含直接调用 `db.cursor.execute` 的代码。
+  6. 在本地手动关闭连接模拟异常，`with_reconnect` 必须能自动触发重连并使业务继续：已在 `verify_fix.py` 中测试通过；证明材料为测试脚本输出 `数据库连接已关闭或需要强制重连，正在重新连接...` 且重试成功。
+  7. 语法检查 `python -m compileall 03_code/app/src` 已在本次对话中执行通过；如需复验，需要提供命令无错误退出的证明材料。
+- 是否已同步主规格：待确认。
+- 是否已同步验收：待确认。
+
+## CHG-020
+- 变更标题：行业诊断项目重构接入共享库并清理历史薄封装债务
+- 日期：2026-05-23
+- 状态：已完成，待提交
+- 变更前：
+  1. 天眼查的 API 客户端、分批导出、报告解析逻辑直接存留在本地的 `src/api_client.py`、`src/data_exporter.py` 和 `src/tianyancha_processor.py` 中，与项目高度耦合，且缺乏鲁棒的 Zip Slip 防御。
+  2. 主流程模式 6/7 的行业诊断处理逻辑（如大模型调用、数据库状态流转）与天眼查文件解析混合在 `TianyanchaProcessor` 一个上帝类中。
+  3. 本地 `requirements.txt` 未包含通用数据处理库 `data_value_common` 的可选企业特性依赖。
+- 变更后：
+  1. 修改 `requirements.txt`，以可编辑开发模式 `-e` 引入并挂载通用公共库 `data_value_common[enterprise]`。
+  2. 重构 `main.py`，将模式 2 的导出替换为 `TianyanchaBatchExporter`（设置 `archive_old=True` 以完全对齐原有旧文件的归档行为），模式 5 替换为 `TianyanchaReportProcessor`。
+  3. 创建全新的纯粹业务领域模型 `DiagnosisPipeline`（在新文件 `src/diagnosis_pipeline.py` 中），将诊断标签生成与主流水线控制完全抽离，彻底与天眼查数据处理逻辑解耦。
+  4. 彻底清空过渡性的薄封装文件 `src/api_client.py`、`src/data_exporter.py` 和 `src/tianyancha_processor.py`（废弃声明注释），并更新 `src/__init__.py` 移除对它们的引用暴露。
+- 变更原因：将通用的企业处理数据沉淀至共享包以供全公司各模块调用，同时让行业诊断应用本身轻量化，剥离业务逻辑并彻底消除历史冗余技术债务。
+- 影响范围：
+  - 行业诊断主流程入口（`main.py`）、诊断处理流水线控制（`src/diagnosis_pipeline.py`）、包依赖关系（`requirements.txt`）、API 客户端与数据导出架构。
+- 验收标准：
+  1. `requirements.txt` 必须包含 `-e ../../data_value_common[enterprise]` 依赖配置。
+  2. `main.py` 必须引入 `data_value_common.scenarios.enterprise.tianyancha` 旗下的客户端与导出处理器，不再直接或间接从本地 `src/tianyancha_processor.py` 等文件中进行导入。
+  3. 原有 thin wrapper 文件 `src/api_client.py`、`src/data_exporter.py`、`src/tianyancha_processor.py` 全部被清空（仅剩废弃声明注释），等待后续物理执行 `git rm` 删除。
+  4. 运行业务功能如 `python main.py 7` 必须可以成功启动 `DiagnosisPipeline`，顺利输出进度面板。
+  5. 运行已有的 13 项 `unittest` 测试，通过率必须达到 100% 成功。
+- 是否已同步主规格：待确认。
+- 是否已同步验收：待确认。
+
+## CHG-021
+- 变更标题：全方位代码审查修复、废弃文件删除、架构重构与共享工具提炼。
+- 日期：2026-06-14。
+- 状态：已完成，待验收。
+- 变更前：
+  1. `main.py` 头部存在重复的代码拼接。
+  2. `import_data_to_db` 事务回滚处理不当，失败会导致已成功行也被回滚，且存在多列重命名为同名的潜在风险。
+  3. `upsert_company_info` 每行提交一次事务，在处理数千行时性能极差。
+  4. 存在已废弃的 `api_client.py`、`data_exporter.py`、`tianyancha_processor.py` 等空壳文件和 `check_xlsx.py` 残留调试脚本。
+  5. `DatabaseManager` 类臃肿，集成了连接、建表、数据导入、诊断 CRUD 等所有职责。
+  6. 存在大量重复的字符串清洗与分词逻辑散布在 `industry_matcher.py`、`diagnosis_exporter.py`、`reporting_statistics.py` 中，且 `reporting_statistics.py` 使用 `importlib` 动态导入。
+  7. 项目中部分文件行尾符为 CRLF 与 LF 混用。
+- 变更后：
+  1. 清理了 `main.py` 头部重复的冗余代码。
+  2. 重构了 `import_data_to_db`，单行操作成功即 commit，异常单行回退事务，并限定 rename 只作用于匹配的第一列。
+  3. 重构了 `upsert_company_info`，使用每 200 条记录进行一次批量提交的性能优化。
+  4. 彻底物理删除 `api_client.py`、`data_exporter.py`、`tianyancha_processor.py` 等废弃文件。
+  5. 拆分 `DatabaseManager`，创建了 `db_connection.py`、`db_schema.py`、`db_importer.py`、`db_diagnosis.py`，并将 `DatabaseManager` 精简为仅包含继承 Mixin 的 Facade 类。
+  6. 创建 `utils/text.py` 共享工具包，提取 `clean_value`、`split_candidates`、`normalize_name` 等共有清洗逻辑，并更新各个模块为标准显式导入该工具包。
+  7. 添加 `.gitattributes`，并将项目中所有代码文件强制统一规范为 LF 行尾。
+  8. 运行 28 个单元测试全部成功通过，导入完全无错。
+- 变更原因：全面审查并修复项目代码漏洞与设计缺陷，拆分大类、提炼共有函数、删除历史冗余技术债务，提升系统健壮性、维护性与数据库事务执行效率。
+- 影响范围：主程序入口、数据库交互底层模块、相似度匹配器、报告导出器、统计统计模块、文件属性及行尾。
+- 验收标准：
+  1. 前提条件：检查对象为 `03_code/app` 工作区。
+  2. `src/api_client.py` 等废弃文件在工作区中不可见（物理删除）。
+  3. `src/db_connection.py` 等 Mixin 类文件存在且 `DatabaseManager` 正常继承。
+  4. `utils/text.py` 文件存在且包含 `clean_value` 等提取的函数。
+  5. 执行 `python3 verify_imports.py` 输出为 `ALL IMPORTS OK`。
+  6. 执行 `python3 -m unittest discover -s tests` 输出无报错且 28 个测试全部通过。
+  7. 使用 `file` 命令查看 Python 代码文件应均显示为 `LF` 行尾，不应有 `CRLF` 行尾。
+- 是否已同步主规格：待确认。
+- 是否已同步验收：待确认。

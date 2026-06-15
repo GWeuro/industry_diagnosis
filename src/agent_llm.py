@@ -262,7 +262,7 @@ class LocalLLMAgent(BaseAgent):
             diagnosis_context,
         )
 
-        last_error: Optional[Exception] = None
+        last_errorr: Optional[Exception] = None
         last_raw_text = ""
         attempts = max(1, self.max_retries + 1)
         for attempt in range(1, attempts + 1):
@@ -283,7 +283,7 @@ class LocalLLMAgent(BaseAgent):
                 return _parse_result(raw_text)
 
             except Exception as e:
-                last_error = e
+                last_errorr = e
                 if _is_json_parse_error(e) and attempt < attempts:
                     logger.warning(
                         "[LocalLLMAgent] 模型返回非合法JSON，准备重试: company=%s, attempt=%d/%d, sleep=%.1fs, error=%s, raw=%s",
@@ -321,20 +321,20 @@ class LocalLLMAgent(BaseAgent):
                 break
 
         if (
-            last_error
+            last_errorr
             and (
-                _is_timeout_error(last_error)
-                or _is_json_parse_error(last_error)
-                or _is_transient_llm_error(last_error)
-                or _is_context_length_error(last_error)
+                _is_timeout_error(last_errorr)
+                or _is_json_parse_error(last_errorr)
+                or _is_transient_llm_error(last_errorr)
+                or _is_context_length_error(last_errorr)
             )
             and self.timeout_fallback == "temporary_mock"
         ):
-            if _is_json_parse_error(last_error):
+            if _is_json_parse_error(last_errorr):
                 fallback_reason = "LLM 返回非合法JSON"
-            elif _is_context_length_error(last_error):
+            elif _is_context_length_error(last_errorr):
                 fallback_reason = "LLM 输入超过上下文"
-            elif _is_transient_llm_error(last_error):
+            elif _is_transient_llm_error(last_errorr):
                 fallback_reason = "LLM 临时不可用"
             else:
                 fallback_reason = "LLM 连续调用超时"
@@ -343,7 +343,7 @@ class LocalLLMAgent(BaseAgent):
                 fallback_reason,
                 company_name,
                 attempts,
-                str(last_error)[:160],
+                str(last_errorr)[:160],
                 last_raw_text[:240],
             )
             result = MockAgent().diagnose(
@@ -357,12 +357,12 @@ class LocalLLMAgent(BaseAgent):
             result.diagnosis_scenario = "临时Mock"
             result.diagnosis_explanation = (
                 f"[临时Mock-{fallback_reason}] 连续 {attempts} 次调用失败，"
-                f"本次使用 Mock 占位；后续模式7会重新抓取该企业。原始错误：{str(last_error)[:120]}"
+                f"本次使用 Mock 占位；后续模式7会重新抓取该企业。原始错误：{str(last_errorr)[:120]}"
             )
             return result
 
-        logger.error(f"[LocalLLMAgent] API调用异常: {str(last_error)[:100]}")
-        raise LLMBackendError(f"LLM 调用失败: {str(last_error)[:160]}") from last_error
+        logger.error(f"[LocalLLMAgent] API调用异常: {str(last_errorr)[:100]}")
+        raise LLMBackendError(f"LLM 调用失败: {str(last_errorr)[:160]}") from last_errorr
 
 
 # 兼容旧名称，避免其他模块或历史测试引用 RealLLMAgent 时失效。
@@ -372,7 +372,7 @@ RealLLMAgent = LocalLLMAgent
 class GeminiAgent(BaseAgent):
     def __init__(self):
         self.model_name = os.getenv("GEMINI_MODEL_NAME", "gemini-3-flash-preview")
-        self.last_error_is_quota = False
+        self.last_errorr_is_quota = False
         api_key = os.getenv("GEMINI_API_KEY", "")
         if not api_key:
             logger.error("🚨 致命错误：未配置 GEMINI_API_KEY！")
@@ -387,7 +387,7 @@ class GeminiAgent(BaseAgent):
     def diagnose(self, company_name: str, business_scope: str,
                  original_industry_name: Optional[str] = None,
                  diagnosis_context: Optional[dict] = None) -> DiagnosisResult:
-        self.last_error_is_quota = False
+        self.last_errorr_is_quota = False
         if not self.model:
             return _failed_result("Gemini API配置缺失")
 
@@ -416,7 +416,7 @@ class GeminiAgent(BaseAgent):
                 )
             return _parse_result((getattr(response, "text", "") or "").strip())
         except Exception as e:
-            self.last_error_is_quota = _is_disable_gemini_error(e)
+            self.last_errorr_is_quota = _is_disable_gemini_error(e)
             logger.error("[GeminiAgent] API调用异常: %s", str(e)[:160])
             raise LLMBackendError(f"Gemini 调用失败: {str(e)[:160]}") from e
 
@@ -449,7 +449,7 @@ class HybridAgent(BaseAgent):
                     diagnosis_context,
                 )
             except LLMBackendError:
-                if self.gemini.last_error_is_quota:
+                if self.gemini.last_errorr_is_quota:
                     self.gemini_disabled_date = date.today()
                     logger.warning("[HybridAgent] Gemini 今日不可用/额度/限流触发，后续自动切换 LocalLLM，明日重新尝试 Gemini")
                 else:

@@ -10,6 +10,7 @@ from rapidfuzz import fuzz
 from config.database import FUZZY_THRESHOLD
 from src.agent_llm import AgentFactory, DiagnosisResult
 from utils.logger import setup_logger
+from utils.text import clean_value, split_candidates, normalize_name
 
 logger = setup_logger("industry_matcher")
 
@@ -70,28 +71,15 @@ class IndustryMatcher:
 
     @staticmethod
     def _clean(value: object) -> str:
-        if value is None:
-            return ""
-        text = str(value).strip()
-        if text in {"", "-", "nan", "None", "NaN", "null", "NULL"}:
-            return ""
-        return text
+        return clean_value(value)
 
     @classmethod
     def _normalize_name(cls, value: object) -> str:
-        text = cls._clean(value)
-        text = text.replace("（", "(").replace("）", ")")
-        text = re.sub(r"^[\(]?[一二三四五六七八九十]+[、.)]\s*", "", text)
-        text = re.sub(r"^\d+[.、]?\s*", "", text)
-        text = re.sub(r"\s+", "", text)
-        return text
+        return normalize_name(value)
 
     @staticmethod
     def _split_candidates(raw_value: Optional[str]) -> List[str]:
-        value = IndustryMatcher._clean(raw_value)
-        if not value:
-            return []
-        return [part.strip() for part in value.split("||") if part.strip()]
+        return split_candidates(raw_value)
 
     def _load_state_grid_dictionary(self, filepath: Path) -> None:
         wb = load_workbook(filepath, data_only=True)
@@ -348,6 +336,15 @@ class IndustryMatcher:
             )
             result.suggested_industry_name = ""
             result.suggested_industry_code = ""
+        if result.diagnosis_status == "疑似错误":
+            result.diagnosis_status = "需人工复核"
+
+    @staticmethod
+    def _normalize_scenario(value: object, fallback: str) -> str:
+        compact = re.sub(r"\s+", "", str(value or "").strip())
+        if re.fullmatch(r"场景[1-9]", compact):
+            return compact
+        return fallback
 
     @staticmethod
     def _node_summary(node: Optional[Dict[str, object]]) -> Dict[str, object]:
@@ -412,9 +409,18 @@ class IndustryMatcher:
             result.diagnosis_status = expected_status
         if result.diagnosis_status not in self.VALID_STATUSES:
             result.diagnosis_status = expected_status
-        if not result.diagnosis_scenario:
-            result.diagnosis_scenario = scenario
+        result.diagnosis_scenario = self._normalize_scenario(result.diagnosis_scenario, scenario)
         self._normalize_llm_suggestion(result)
+        if result.diagnosis_status == "疑似错误" and not result.suggested_industry_name and not result.suggested_industry_code:
+            result.diagnosis_status = "需人工复核"
+            result.diagnosis_explanation = (
+                f"{result.diagnosis_explanation}；未形成有效国网建议行业，需人工复核"
+            )
+        if scenario == "场景4" and result.diagnosis_status == "正确":
+            result.diagnosis_status = "疑似错误"
+            result.diagnosis_explanation = (
+                f"{result.diagnosis_explanation}；原国网行业未匹配到最末级，按场景4精度不足口径归为疑似错误"
+            )
         return result
 
     def _exact_match_gb(self, names: List[str], tianyancha_candidates: List[Dict[str, str]]) -> Optional[Dict[str, str]]:

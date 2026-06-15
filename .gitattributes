@@ -1,0 +1,10 @@
+# Force LF line endings for all text files
+* text=auto eol=lf
+
+# Explicitly mark binary files
+*.xlsx binary
+*.xls binary
+*.csv text eol=lf
+*.zip binary
+*.png binary
+*.jpg binary

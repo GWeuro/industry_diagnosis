@@ -1,6 +1,7 @@
 """行业标签诊断报告导出模块"""
 from datetime import datetime
 from pathlib import Path
+import re
 from typing import Dict, Iterable, List, Optional
 
 from openpyxl import Workbook
@@ -9,6 +10,7 @@ from openpyxl.utils import get_column_letter
 
 from config.database import FUZZY_THRESHOLD, REPORT_DIR
 from utils.logger import setup_logger
+from utils.text import clean_value, split_candidates
 
 logger = setup_logger("diagnosis_exporter")
 
@@ -90,6 +92,15 @@ class DiagnosisExporter:
 
     def _fetch_rows(self, db, table_company: str, table_commercial: str) -> List[Dict[str, object]]:
         query = f"""
+            WITH eligible_user AS (
+                SELECT DISTINCT
+                    "用户名"
+                FROM {table_commercial}
+                WHERE UPPER(REGEXP_REPLACE(TRIM(COALESCE("统一社会信用代码_营业执照编码", '')), '[^0-9A-Z]', '', 'g'))
+                        ~ '^9[0-9A-HJ-NPQRTUWXY]{{17}}$'
+                   OR UPPER(REGEXP_REPLACE(TRIM(COALESCE("统一社会信用代码_营业执照编码", '')), '[^0-9A-Z]', '', 'g'))
+                        ~ '^[0-9]{{15}}$'
+            )
             SELECT
                 COALESCE(ci."原文件导入名称", ci."系统匹配企业名称") AS "企业名称",
                 ci."系统匹配企业名称",
@@ -107,6 +118,7 @@ class DiagnosisExporter:
                 cu."当前行业名称",
                 cu."当前行业代码"
             FROM {table_company} ci
+            JOIN eligible_user eu ON eu."用户名" = ci."原文件导入名称"
             LEFT JOIN (
                 SELECT
                     "用户名",
@@ -118,14 +130,14 @@ class DiagnosisExporter:
                 GROUP BY "用户名"
             ) cu
                 ON cu."用户名" = ci."原文件导入名称"
+            WHERE COALESCE(ci."原文件导入名称", '') !~ '(村民委员会|居民委员会|村委会|社区居民委员会|股份经济合作|经济合作社|村级集体|基层工会|宗教活动场所)'
+              AND COALESCE(ci."系统匹配企业名称", '') !~ '(村民委员会|居民委员会|村委会|社区居民委员会|股份经济合作|经济合作社|村级集体|基层工会|宗教活动场所)'
+              AND COALESCE(ci."企业(机构)类型", '') !~ '(村级集体|村民委员会|居民委员会|基层工会|宗教活动场所|事业单位|机关|社会组织|编办|民办非企业)'
             ORDER BY ci.id ASC
         """
         try:
-            db.cursor.execute(query)
-            columns = [desc[0] for desc in db.cursor.description]
-            return [dict(zip(columns, row)) for row in db.cursor.fetchall()]
+            return db.execute_query(query, fetch="all")
         except Exception as e:
-            db.conn.rollback()
             logger.error("读取诊断报告数据失败: %s", e)
             raise
 
@@ -156,9 +168,18 @@ class DiagnosisExporter:
             "建议行业名称": suggested_name,
             "建议行业代码": suggested_code,
             "诊断说明": explanation,
-            "诊断场景": self._clean(row.get("diagnosis_scenario")),
+            "诊断场景": self._normalize_scenario(row.get("diagnosis_scenario")),
             "诊断状态": status,
         }
+
+    @staticmethod
+    def _normalize_scenario(value: object) -> str:
+        compact = re.sub(r"\s+", "", str(value or "").strip())
+        if re.fullmatch(r"场景[1-9]", compact):
+            return compact
+        if compact == "场景":
+            return "场景2"
+        return compact
 
     def _classify_status(
         self,
@@ -266,16 +287,11 @@ class DiagnosisExporter:
 
     @staticmethod
     def _split_candidates(value: str) -> List[str]:
-        return [item.strip() for item in str(value or "").split("||") if item.strip()]
+        return split_candidates(str(value or ""))
 
     @staticmethod
     def _clean(value: object) -> str:
-        if value is None:
-            return ""
-        text = str(value).strip()
-        if text in {"nan", "None", "NaN", "null", "NULL", "-"}:
-            return ""
-        return text
+        return clean_value(value)
 
     @staticmethod
     def _to_float(value: object) -> Optional[float]:
