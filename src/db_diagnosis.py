@@ -22,6 +22,7 @@ class DiagnosisMixin:
                         "用户名",
                         MIN(NULLIF(TRIM("统一社会信用代码_营业执照编码"), '')) AS "原始证照号"
                     FROM commercial_users
+                    WHERE is_active = TRUE
                     GROUP BY "用户名"
                 ),
                 scoped_company AS (
@@ -74,9 +75,29 @@ class DiagnosisMixin:
             return {"total_count": 0, "scoped_total_count": 0, "pending_count": 0}
 
     @with_reconnect
-    def get_pending_diagnosis_companies(self, table_name, limit=500):
-        """获取尚未进行智能诊断的企业（已增强抗脏数据干扰能力）"""
+    def get_pending_diagnosis_companies(self, table_name, limit=500, include_completed=False, after_id=None):
+        """获取诊断队列企业；全量重算时可包含已完成记录并按 id 翻页。"""
         try:
+            recompute_filter = ""
+            params = []
+            if after_id is not None:
+                recompute_filter += " AND ci.id > %s"
+                params.append(after_id)
+            if not include_completed:
+                recompute_filter += """
+                  AND (
+                       ci."suggested_industry_name" IS NULL
+                    OR TRIM(ci."suggested_industry_name") = ''
+                    OR ci."suggested_industry_name" IN ('nan', 'None', 'NaN', 'null', 'NULL')
+                    OR ci."match_confidence" IS NULL
+                    OR ci."match_confidence" = 0.0
+                    OR ci."match_confidence" = -0.5
+                    OR ci."diagnosis_scenario" = '临时Mock'
+                    OR ci."diagnosis_explanation" LIKE '[临时Mock-LLM超时]%%'
+                  )
+                """
+            params.append(limit)
+
             # 把 commercial_users 的当前行业名称/代码按企业名聚合后带出，供第二层多层级模糊匹配使用
             sql = f"""
                 SELECT
@@ -102,6 +123,7 @@ class DiagnosisMixin:
                         STRING_AGG(DISTINCT TRIM("行业代码"), '||')
                             FILTER (WHERE "行业代码" IS NOT NULL AND TRIM("行业代码") <> '') AS "国网行业代码候选"
                     FROM commercial_users
+                    WHERE is_active = TRUE
                     GROUP BY "用户名"
                 ) cu
                     ON cu."用户名" = ci."原文件导入名称"
@@ -111,23 +133,14 @@ class DiagnosisMixin:
                     OR UPPER(REGEXP_REPLACE(TRIM(COALESCE(cu."原始证照号", '')), '[^0-9A-Z]', '', 'g'))
                         ~ '^[0-9]{{15}}$'
                   )
-                  AND (
-                       ci."suggested_industry_name" IS NULL
-                    OR TRIM(ci."suggested_industry_name") = ''
-                    OR ci."suggested_industry_name" IN ('nan', 'None', 'NaN', 'null', 'NULL')
-                    OR ci."match_confidence" IS NULL
-                    OR ci."match_confidence" = 0.0
-                    OR ci."match_confidence" = -0.5
-                    OR ci."diagnosis_scenario" = '临时Mock'
-                    OR ci."diagnosis_explanation" LIKE '[临时Mock-LLM超时]%%'
-                  )
+                  {recompute_filter}
                   AND COALESCE(ci."原文件导入名称", '') !~ '(村民委员会|居民委员会|村委会|社区居民委员会|股份经济合作|经济合作社|村级集体|基层工会|宗教活动场所)'
                   AND COALESCE(ci."系统匹配企业名称", '') !~ '(村民委员会|居民委员会|村委会|社区居民委员会|股份经济合作|经济合作社|村级集体|基层工会|宗教活动场所)'
                   AND COALESCE(ci."企业(机构)类型", '') !~ '(村级集体|村民委员会|居民委员会|基层工会|宗教活动场所|事业单位|机关|社会组织|编办|民办非企业)'
                 ORDER BY ci.id ASC
                 LIMIT %s
             """
-            self.cursor.execute(sql, (limit,))
+            self.cursor.execute(sql, params)
             columns = [desc[0] for desc in self.cursor.description]
             return [dict(zip(columns, row)) for row in self.cursor.fetchall()]
         except Exception as e:
@@ -213,6 +226,7 @@ class DiagnosisMixin:
         except Exception as e:
             logger.error(f"单条诊断结果落库失败 (ID: {record_id}): {e}")
             self._safe_rollback()
+            raise
 
     @with_reconnect
     def upsert_company_info(self, df, table_name):

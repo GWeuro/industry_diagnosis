@@ -24,6 +24,8 @@ class SchemaMixin:
                     "行业名称" TEXT,
                     "统一社会信用代码_营业执照编码" TEXT,
                     "已导出" BOOLEAN DEFAULT FALSE,
+                    is_active BOOLEAN NOT NULL DEFAULT TRUE,
+                    deactivated_at TIMESTAMP,
                     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
                     UNIQUE("用户名", "客户名")
@@ -45,6 +47,49 @@ class SchemaMixin:
         except Exception as e:
             self._safe_rollback()
             logger.warning(f"补充 已导出 列跳过（可能已存在）: {e}")
+
+        try:
+            self.cursor.execute(
+                f"ALTER TABLE {table_name} ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE"
+            )
+            self.cursor.execute(
+                f"ALTER TABLE {table_name} ADD COLUMN IF NOT EXISTS deactivated_at TIMESTAMP"
+            )
+            self.conn.commit()
+
+            # 旧表可能由人工补过空值列；分批回填，避免一次 UPDATE 锁住整张表。
+            while True:
+                self.cursor.execute(f"""
+                    UPDATE {table_name}
+                    SET is_active = TRUE
+                    WHERE ctid IN (
+                        SELECT ctid FROM {table_name}
+                        WHERE is_active IS NULL
+                        LIMIT 1000
+                    )
+                """)
+                if self.cursor.rowcount == 0:
+                    self.conn.commit()
+                    break
+                self.conn.commit()
+
+            # SET NOT NULL 仍需要短暂 DDL 锁；限制等待时间，避免在业务写入繁忙时静默长等。
+            self.cursor.execute("SET LOCAL lock_timeout = '5s'")
+            self.cursor.execute(f"ALTER TABLE {table_name} ALTER COLUMN is_active SET DEFAULT TRUE")
+            self.cursor.execute(f"ALTER TABLE {table_name} ALTER COLUMN is_active SET NOT NULL")
+            self.conn.commit()
+
+            self.cursor.execute("SET LOCAL lock_timeout = '5s'")
+            self.cursor.execute(f"""
+                CREATE INDEX IF NOT EXISTS idx_{table_name}_active_username
+                ON {table_name}("用户名")
+                WHERE is_active = TRUE
+            """)
+            self.conn.commit()
+        except Exception as e:
+            self._safe_rollback()
+            logger.error(f"补充活跃范围字段或索引失败，停止启动: {e}")
+            raise
 
     @with_reconnect
     def create_company_info_table(self, table_name):

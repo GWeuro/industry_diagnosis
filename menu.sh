@@ -16,6 +16,46 @@ run_pipeline() {
     "${PYTHON_BIN}" main.py "${mode}"
 }
 
+run_diagnosis_in_tmux() {
+    local mode="$1"
+    local task_name
+    local session_name
+    local log_file
+    local command
+
+    if ! command -v tmux >/dev/null 2>&1; then
+        echo "未检测到 tmux，未启动诊断任务。请先安装 tmux 后重试。"
+        return 1
+    fi
+
+    if [[ "${mode}" == "6" ]]; then
+        task_name="recompute"
+    else
+        task_name="resume"
+    fi
+    session_name="industry-diagnosis-${task_name}-$(date +%Y%m%d-%H%M%S)-${RANDOM}"
+    log_file="${APP_DIR}/logs/${session_name}.log"
+    mkdir -p "${APP_DIR}/logs"
+
+    printf -v command 'set -o pipefail; %q main.py %q 2>&1 | tee -a %q; exit ${PIPESTATUS[0]}' \
+        "${PYTHON_BIN}" "${mode}" "${log_file}"
+    tmux new-session -d -s "${session_name}" -c "${APP_DIR}" "bash -lc $(printf '%q' "${command}")"
+
+    cat <<EOF
+✓ 已在 tmux 会话中启动诊断任务。
+  会话名: ${session_name}
+  日志: ${log_file}
+  可按 Ctrl-b d 脱离会话；之后用以下命令重新连接：
+    tmux attach -t ${session_name}
+EOF
+
+    if [[ -n "${TMUX:-}" ]]; then
+        echo "当前已处于 tmux 中，请在新终端使用上面的 attach 命令查看任务。"
+    else
+        tmux attach-session -t "${session_name}"
+    fi
+}
+
 run_tests() {
     cd "${APP_DIR}"
     "${PYTHON_BIN}" -m unittest discover -s tests -p 'test_*.py'
@@ -54,18 +94,18 @@ install_dependencies() {
 }
 
 show_menu() {
-    clea
+    clear
     cat <<'EOF'
 企业数据处理项目菜单
 ============================================================
 业务流程
-  1. 完整流程：导入去重 -> 提取导出 -> API 自动解析入库
-  2. 仅第一部分：导入数据 -> 提取名称 -> 生成上传批次
+  1. 完整流程：导入（增量/全量快照）-> 提取导出 -> API 自动解析入库
+  2. 仅第一部分：导入（增量/全量快照）-> 提取名称 -> 生成上传批次
   3. 仅第二部分：提示天眼查手动操作流程
   4. 仅第二部分：调用 API 自动处理并入库
   5. 仅第三部分：解析手工下载报告 -> 自动去重入库
-  6. 全量重跑行业诊断（清空旧诊断结果 -> 按最新规则重跑）
-  7. 继续未完成行业诊断（断点续传，不清空旧结果）
+  6. 重算当前有效企业行业诊断（tmux 后台运行、可断点续跑）
+  7. 继续当前有效范围内未完成诊断（tmux 后台运行、断点续传）
   8. 仅生成 Excel 诊断报告
   9. 自动转换导入文件格式 (任意格式 -> 标准 CSV)
 
@@ -84,8 +124,12 @@ while true; do
     read -r -p "请选择: " choice
 
     case "${choice}" in
-        1|2|3|4|5|6|7|8|9)
+        1|2|3|4|5|8|9)
             run_pipeline "${choice}"
+            pause
+            ;;
+        6|7)
+            run_diagnosis_in_tmux "${choice}"
             pause
             ;;
         t|T)

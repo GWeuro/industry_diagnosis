@@ -26,12 +26,13 @@ WITH eligible_user AS (
     "用户名",
     UPPER(REGEXP_REPLACE(TRIM(COALESCE("统一社会信用代码_营业执照编码", '')), '[^0-9A-Z]', '', 'g')) AS clean_certificate_code
   FROM commercial_users
-  WHERE (
+  WHERE is_active = TRUE
+    AND (
       UPPER(REGEXP_REPLACE(TRIM(COALESCE("统一社会信用代码_营业执照编码", '')), '[^0-9A-Z]', '', 'g'))
         ~ '^9[0-9A-HJ-NPQRTUWXY]{17}$'
-    )
-    OR UPPER(REGEXP_REPLACE(TRIM(COALESCE("统一社会信用代码_营业执照编码", '')), '[^0-9A-Z]', '', 'g'))
+      OR UPPER(REGEXP_REPLACE(TRIM(COALESCE("统一社会信用代码_营业执照编码", '')), '[^0-9A-Z]', '', 'g'))
         ~ '^[0-9]{15}$'
+    )
 ),
 eligible_company AS (
   SELECT
@@ -62,6 +63,7 @@ city AS (
     "用户名",
     MIN(NULLIF(TRIM("地市"), '')) AS "地市"
   FROM commercial_users
+  WHERE is_active = TRUE
   GROUP BY "用户名"
 )
 SELECT
@@ -83,6 +85,7 @@ current_industry AS (
     STRING_AGG(DISTINCT TRIM("行业代码"), '||')
       FILTER (WHERE "行业代码" IS NOT NULL AND TRIM("行业代码") <> '') AS "当前行业代码"
   FROM commercial_users
+  WHERE is_active = TRUE
   GROUP BY "用户名"
 )
 SELECT

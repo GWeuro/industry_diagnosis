@@ -30,8 +30,16 @@ STATUS_COLUMNS = ["正确", "疑似错误", "需人工复核", "无法匹配"]
 
 CITY_PREFIX = "国网福建省电力有限公司"
 CITY_SUFFIX = "供电公司"
-STATE_GRID_LEVELS = ["六级行业", "五级行业", "四级行业", "三级行业", "二级行业", "一级行业"]
 STATE_GRID_SOURCE_LEVELS = ["一级行业", "二级行业", "三级行业", "四级行业", "五级行业", "六级行业"]
+STATE_GRID_REPORT_LEVELS = ["五级行业", "四级行业", "三级行业", "二级行业", "一级行业"]
+STATE_GRID_LEVEL_ALIASES = {
+    "五级行业": "一级行业",
+    "四级行业": "二级行业",
+    "三级行业": "三级行业",
+    "二级行业": "四级行业",
+    "一级行业": "五级行业",
+    "六级行业": "总计层级",
+}
 
 
 def _clean(value: object) -> str:
@@ -206,9 +214,13 @@ def _path_by_level(path: list[tuple[str, str, str]]) -> dict[str, str]:
     return {level: name for level, _code, name in path if name}
 
 
+def _display_level(level: str) -> str:
+    return STATE_GRID_LEVEL_ALIASES.get(level, level)
+
+
 def _format_path(path: list[tuple[str, str, str]]) -> str:
     by_level = _path_by_level(path)
-    return " > ".join(by_level[level] for level in STATE_GRID_LEVELS if by_level.get(level))
+    return " > ".join(by_level[level] for level in STATE_GRID_REPORT_LEVELS if by_level.get(level))
 
 
 def compare_state_grid_paths(
@@ -244,19 +256,19 @@ def compare_state_grid_paths(
     original = _path_by_level(original_path)
     suggested = _path_by_level(suggested_path)
     last_same = ""
-    for level in STATE_GRID_LEVELS:
+    for level in STATE_GRID_REPORT_LEVELS:
         original_value = original.get(level, "")
         suggested_value = suggested.get(level, "")
         if not original_value and not suggested_value:
             continue
         if original_value and suggested_value and original_value == suggested_value:
-            last_same = f"{level}：{original_value}"
+            last_same = f"{_display_level(level)}：{original_value}"
             continue
         result["共同上级行业"] = last_same
-        result["首个不一致层级"] = level
+        result["首个不一致层级"] = _display_level(level)
         result["国网层级比对说明"] = (
-            f"{last_same or '无共同上级'}一致，{level}开始不一致"
-            if last_same else f"{level}开始不一致"
+            f"{last_same or '无共同上级'}一致，{_display_level(level)}开始不一致"
+            if last_same else f"{_display_level(level)}开始不一致"
         )
         return result
 

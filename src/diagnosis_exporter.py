@@ -96,10 +96,13 @@ class DiagnosisExporter:
                 SELECT DISTINCT
                     "用户名"
                 FROM {table_commercial}
-                WHERE UPPER(REGEXP_REPLACE(TRIM(COALESCE("统一社会信用代码_营业执照编码", '')), '[^0-9A-Z]', '', 'g'))
-                        ~ '^9[0-9A-HJ-NPQRTUWXY]{{17}}$'
-                   OR UPPER(REGEXP_REPLACE(TRIM(COALESCE("统一社会信用代码_营业执照编码", '')), '[^0-9A-Z]', '', 'g'))
-                        ~ '^[0-9]{{15}}$'
+                WHERE is_active = TRUE
+                  AND (
+                    UPPER(REGEXP_REPLACE(TRIM(COALESCE("统一社会信用代码_营业执照编码", '')), '[^0-9A-Z]', '', 'g'))
+                          ~ '^9[0-9A-HJ-NPQRTUWXY]{{17}}$'
+                     OR UPPER(REGEXP_REPLACE(TRIM(COALESCE("统一社会信用代码_营业执照编码", '')), '[^0-9A-Z]', '', 'g'))
+                          ~ '^[0-9]{{15}}$'
+                  )
             )
             SELECT
                 COALESCE(ci."原文件导入名称", ci."系统匹配企业名称") AS "企业名称",
@@ -127,6 +130,7 @@ class DiagnosisExporter:
                     STRING_AGG(DISTINCT TRIM("行业代码"), '||')
                         FILTER (WHERE "行业代码" IS NOT NULL AND TRIM("行业代码") <> '') AS "当前行业代码"
                 FROM {table_commercial}
+                WHERE is_active = TRUE
                 GROUP BY "用户名"
             ) cu
                 ON cu."用户名" = ci."原文件导入名称"

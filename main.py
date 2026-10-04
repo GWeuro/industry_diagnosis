@@ -11,6 +11,18 @@ BASE_DIR = Path(__file__).resolve().parent
 os.chdir(BASE_DIR)
 # ==========================================================
 
+from utils.path_bootstrap import ensure_dependency_src_on_path
+
+ensure_dependency_src_on_path(
+    module_name="data_value_common",
+    candidate_roots=[
+        Path("/home/gawain/projects/DataValue_Knowledge/20_Product/data_value_common"),
+        Path("/home/gawain/projects/data_value_common"),
+    ],
+    env_var_names=["DATA_VALUE_COMMON_ROOT", "DATA_VALUE_COMMON_SRC"],
+    fallback_src_paths=[],
+)
+
 from config.database import (
     DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME,
     TABLE_COMMERCIAL_USERS, TABLE_COMPANY_INFO,
@@ -42,7 +54,21 @@ def ask_yes_no(prompt):
         print("   ⚠️  请输入 y 或 n，不支持直接回车跳过！")
 
 
+def ask_import_scope():
+    """要求操作者明确选择增量或全量快照，避免误下架。"""
+    while True:
+        choice = input("请选择导入范围 (1=增量导入 / 2=全量快照): ").strip()
+        if choice == '1':
+            return False
+        if choice == '2':
+            return True
+        print("   ⚠️  请输入 1 或 2。")
+
+
 def main():
+    cli_args = sys.argv[1:]
+    full_snapshot = '--full-snapshot' in cli_args
+    positional_args = [arg for arg in cli_args if arg != '--full-snapshot']
     db = DatabaseManager(DB_HOST, DB_PORT, DB_USER, DB_PASSWORD, DB_NAME)
     try:
         db.create_database_if_not_exists()
@@ -57,13 +83,13 @@ def main():
         print(" 3. 仅第二部分 (提示天眼查手动操作流程)")
         print(" 4. 仅第二部分 (调用 API 自动处理并入库)")
         print(" 5. 仅第三部分 (解析手工下载报告 -> 自动去重入库)")
-        print(" 6. 全量重跑行业诊断 (清空旧诊断结果 -> 按最新规则重跑)")
+        print(" 6. 重算当前有效企业行业诊断 (逐条覆盖，可断点续跑)")
         print(" 7. 继续未完成行业诊断 (断点续传，不清空旧结果)")
         print(" 8. 仅生成 Excel 诊断报告")
         print(" 9. 自动转换导入文件格式 (任意格式 -> 标准 CSV)")
         
-        if len(sys.argv) > 1:
-            mode = sys.argv[1].strip()
+        if positional_args:
+            mode = positional_args[0].strip()
             print(f"\n✓ 已从菜单接收选项: {mode}")
         else:
             mode = input("\n输入选项(1/2/3/4/5/6/7/8/9): ").strip()
@@ -79,6 +105,12 @@ def main():
         if mode in ['1', '2']:
             print_separator("第一部分: 数据入库与拆分打包")
 
+            if full_snapshot:
+                print("✓ 已启用全量快照导入：缺失于本次名单的当前活跃企业将被逻辑下架。")
+            else:
+                print("导入范围：1. 增量导入（不下架既有企业）  2. 全量快照（下架本期名单外企业）")
+                full_snapshot = ask_import_scope()
+
             # 获取当前 main.py 所在的绝对路径的父目录
             BASE_DIR = Path(__file__).resolve().parent
             # 拼接出绝对可靠的默认文件路径
@@ -89,8 +121,8 @@ def main():
             print(f"\n📂 数据导入配置 (默认目录: {data_dir})")
             
             user_input = ""
-            if len(sys.argv) > 2:
-                user_input = sys.argv[2].strip()
+            if len(positional_args) > 1:
+                user_input = positional_args[1].strip()
                 print(f"✓ 已从参数接收导入文件名: {user_input}")
             else:
                 try:
@@ -110,13 +142,33 @@ def main():
                 print(f"✓ 准备读取文件: {data_file}")
                 if data_file:
                     print("\n[1/3] 正在导入源数据到 PostgreSQL (自动去重)...")
-                    stats = db.import_data_to_db(str(data_file), TABLE_COMMERCIAL_USERS)
+                    if full_snapshot:
+                        def confirm_snapshot(preview):
+                            print("\n📊 全量快照预览（尚未写入）:")
+                            print(f"   - 读取总行数: {preview['total']}")
+                            print(f"   - 去重后本期活跃: {preview['active_after_import']}")
+                            if preview.get('non_company_filtered', 0):
+                                print(f"   - 已过滤非企业主体: {preview['non_company_filtered']}")
+                            print(f"   - 拟逻辑下架: {preview['deactivate_count']}")
+                            return ask_yes_no("确认应用此全量快照？(y/n): ") == 'y'
+
+                        stats = db.import_full_snapshot_to_db(
+                            str(data_file), TABLE_COMMERCIAL_USERS, confirm_snapshot
+                        )
+                    else:
+                        stats = db.import_data_to_db(str(data_file), TABLE_COMMERCIAL_USERS)
                     if isinstance(stats, dict):
                         print("\n📊 入库统计报告:")
                         print(f"   - 读取总行数: {stats.get('total', 0)}")
                         print(f"   - 去重后行数: {stats.get('unique', 0)}")
                         print(f"   - 实际新插入: {stats.get('inserted', 0)}")
                         print(f"   - 覆盖旧数据: {stats.get('updated', 0)}")
+                        if full_snapshot:
+                            print(f"   - 本期活跃企业: {stats.get('active_after_import', 0)}")
+                            print(f"   - 逻辑下架企业: {stats.get('deactivated', 0)}")
+                            if stats.get('cancelled'):
+                                print("   - 已取消：旧活跃范围未改变。")
+                                return
                         if stats.get('error', 0) > 0:
                             print(f"   - ❌ 错误跳过: {stats.get('error', 0)} (详情请查看 logs/)")
             else:
@@ -287,16 +339,15 @@ def main():
         # 第四部分：按最新规则全量重跑行业诊断
         # ---------------------------------------------------------
         if mode == '6':
-            print_separator("第四部分: 全量重跑行业诊断")
-            print("此操作会清空 company_info 中已有的诊断结果字段，然后按最新匹配规则重新诊断全部企业。")
-            print("不会删除企业基础信息、天眼查国标行业数据或国网营销档案行业数据。")
-            ans = ask_yes_no("确认清空旧诊断结果并全量重跑？(y/n): ")
+            print_separator("第四部分: 重算当前有效企业行业诊断")
+            print("此操作会按最新匹配规则逐条覆盖重算当前有效企业的诊断结果。")
+            print("不会预先清空旧诊断结果；中途取消时，未处理企业会保留原诊断结果。")
+            ans = ask_yes_no("确认重算当前有效企业行业诊断？(y/n): ")
             if ans == 'y':
-                reset_count = db.reset_all_diagnosis_results(TABLE_COMPANY_INFO)
-                print(f"✓ 已清空 {reset_count} 条企业诊断结果，开始按最新规则重跑...")
+                print("✓ 开始按最新规则逐条覆盖重算...")
                 pipeline = DiagnosisPipeline()
-                pipeline.run(db, TABLE_COMPANY_INFO)
-                print("✓ 全量行业诊断重跑完成！")
+                pipeline.run(db, TABLE_COMPANY_INFO, force_recompute=True)
+                print("✓ 当前有效企业行业诊断重算完成！")
             else:
                 print("已取消全量重跑。")
 
@@ -307,7 +358,11 @@ def main():
             print_separator("第五部分: 继续未完成行业诊断")
             print("本模式不会清空任何旧结果，只会继续处理尚未完成诊断的企业。")
             pipeline = DiagnosisPipeline()
-            pipeline.run(db, TABLE_COMPANY_INFO)
+            if pipeline.has_full_recompute_checkpoint(TABLE_COMPANY_INFO):
+                ans = ask_yes_no("检测到未完成的全量覆盖重算断点，是否优先继续该全量任务？(y/n): ")
+                pipeline.run(db, TABLE_COMPANY_INFO, force_recompute=(ans == 'y'))
+            else:
+                pipeline.run(db, TABLE_COMPANY_INFO)
             print("✓ 未完成行业诊断续跑完成！")
 
         # ---------------------------------------------------------

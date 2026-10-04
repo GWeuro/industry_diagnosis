@@ -120,7 +120,7 @@ class ReportingStatisticsTest(unittest.TestCase):
                 self.assertIn("xl/worksheets/sheet1.xml", zf.namelist())
                 self.assertIn("xl/worksheets/sheet2.xml", zf.namelist())
 
-    def test_compare_state_grid_paths_reports_first_difference_from_high_level(self):
+    def test_compare_state_grid_paths_reports_first_difference_from_reversed_business_levels(self):
         rows = [
             {
                 "一级行业代码": "",
@@ -158,10 +158,17 @@ class ReportingStatisticsTest(unittest.TestCase):
             paths,
         )
 
-        self.assertEqual(result["共同上级行业"], "六级行业：全社会用电总计")
-        self.assertEqual(result["首个不一致层级"], "五级行业")
-        self.assertIn("二、工业", result["原国网行业路径"])
-        self.assertIn("一、农、林、牧、渔业", result["建议国网行业路径"])
+        self.assertEqual(result["共同上级行业"], "")
+        self.assertEqual(result["首个不一致层级"], "一级行业")
+        self.assertEqual(result["国网层级比对说明"], "一级行业开始不一致")
+        self.assertEqual(
+            result["原国网行业路径"],
+            "二、工业 > （二） 制造业 > 7.皮革、毛皮、羽毛及其制品和制鞋业 > 制鞋业",
+        )
+        self.assertEqual(
+            result["建议国网行业路径"],
+            "一、农、林、牧、渔业 > 1.农业 > 谷物及其他作物的种植",
+        )
 
     def test_compare_state_grid_paths_explains_blank_suggestion_as_manual_review(self):
         rows = [

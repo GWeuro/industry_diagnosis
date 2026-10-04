@@ -27,4 +27,4 @@ httpx[socks]
 # ==========================================
 # 【新增】公共能力依赖
 # ==========================================
--e /home/gawain/projects/data_value_common/03_code/app[enterprise]
+-e /home/gawain/projects/DataValue_Knowledge/20_Product/data_value_common/03_code/app[enterprise]
